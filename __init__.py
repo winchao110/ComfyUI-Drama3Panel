@@ -1,0 +1,1400 @@
+"""ComfyUI-Drama3Panel —— 顶部「短剧」按钮 + 覆盖在 ComfyUI 之上的项目面板。
+
+配合「AutoDrama V3」（别名：自动短剧V3）Agent 技能用：
+    技能把项目写到 <ComfyUI>/output/<剧名>/ 下（board.json / 剧本.txt / 提示词.txt /
+    资产图/ / 视频/），这个面板每 2 秒读一次目录，技能一建项目，面板里就有。
+
+三个页签：
+    剧本 —— 本剧设定（风格 / 资产宽高比 / 分辨率 / 视频宽高比 / 分辨率）+ 分集剧本卡片
+    资产 —— 人物 / 场景 / 物品筛选 + 资产图网格，**每张图下面就是这个资产的提示词**
+            （直接读 提示词.txt 的「一、资产提示词」小节，改完写回 txt + board.json）
+    视频 —— 第一部分 / 第二部分 … 分组，每段视频下面就是这段的提示词
+            （读 提示词.txt 的「二、视频提示词」小节，同样可改可存）
+
+节点：
+    「🎬 短剧面板」执行时会让前端把面板弹出来（所以它既是个节点，也是个入口）。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+import mimetypes
+
+from urllib.parse import quote
+
+from aiohttp import web
+
+import folder_paths
+from server import PromptServer
+
+BASE = folder_paths.base_path                     # .../ComfyUI
+NODE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+WEB_DIRECTORY = "./web"
+
+DEFAULT_ROOT = os.path.join(BASE, "output")      # 项目就在 ComfyUI 的 output/<剧名>
+
+KIND_LABEL = {"character": "人物", "scene": "场景", "prop": "物品"}
+
+# 面板里可以改、但技能会用到的默认设定（板子里没有、也没有记忆文件时才按这个显示）
+DEFAULT_SETTINGS = {
+    "assetRatio": "4:3 (Standard)",
+    "assetMP": "1.5MP",
+    "videoRatio": "9:16 (Portrait Widescreen)",
+    "videoMP": "0.8MP",
+    # 提示词语言：zh = 中文，en = 英文（技能按这个决定写哪种提示词）
+    "assetLang": "zh",
+    "videoLang": "zh",
+    # 用哪份蓝图建图（ComfyUI user/default/subgraphs 里的名字，不带 .json）
+    "assetBlueprint": "MossImage生图默认",
+    "videoBlueprint": "MinimaxH3参考生视频默认",
+}
+
+# 全局「上次用的设定」：用户在任何项目里改过设定，就记在这里，
+# 下次新建项目默认按这套填（不是写死的默认值，用户 2026-12-04 明确要求）。
+PREFS_NAME = "_短剧设定.json"
+PREFS_KEYS = ("assetRatio", "assetMP", "videoRatio", "videoMP",
+              "assetLang", "videoLang", "assetBlueprint", "videoBlueprint")
+LANG_KEYS = ("assetLang", "videoLang")
+LANG_CHOICES = ("zh", "en")
+# 蓝图名：用户可能连着 .json 一起抄进来，统一去掉扩展名
+BP_KEYS = ("assetBlueprint", "videoBlueprint")
+
+
+def _prefs_path() -> str:
+    return os.path.join(DEFAULT_ROOT, PREFS_NAME)
+
+
+def _clean_settings(src: dict) -> dict:
+    """只留认识的键，语言只认 zh / en，蓝图名去掉误抄进来的 .json。"""
+    out = {}
+    for k, v in (src or {}).items():
+        if k not in PREFS_KEYS or not isinstance(v, str) or not v.strip():
+            continue
+        val = v.strip()
+        if k in LANG_KEYS and val not in LANG_CHOICES:
+            continue
+        if k in BP_KEYS and val.lower().endswith(".json"):
+            val = val[:-5].strip()
+        if not val:
+            continue
+        out[k] = val
+    return out
+
+
+def _clean_auto(src) -> dict:
+    """自动开关只认 asset / video 两个布尔；缺失一律 False。"""
+    out = {"asset": False, "video": False}
+    if isinstance(src, dict):
+        for k in ("asset", "video"):
+            out[k] = bool(src.get(k))
+    return out
+
+
+def load_prefs() -> dict:
+    """读全局记忆。文件没有/坏了都当空，绝不抛异常。
+
+    自动开关也是「用户上次设定」的一部分，跟画幅/语言/蓝圖/风格存在同一个文件里。
+    这样新项目直接读全局就够了，**不需要去翻任何旧项目的 board.json**。
+    """
+    try:
+        data = _read_json(_prefs_path())
+    except Exception:  # noqa: BLE001
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    # 不管文件在不在，都保证这三个键齐全：调用方（save_prefs）会直接取
+    data["settings"] = _clean_settings(data.get("settings") or {})
+    data["auto"] = _clean_auto(data.get("auto"))
+    if not isinstance(data.get("style"), str):
+        data["style"] = ""
+    return data
+
+
+def save_prefs(style=None, settings=None, auto=None, source="") -> dict:
+    """把用户这次的设定记成「下次的默认值」。只收认识的键。"""
+    cur = load_prefs()
+    st = dict(cur.get("settings") or {})
+    st.update(_clean_settings(settings or {}))
+    if isinstance(style, str) and style.strip():
+        cur["style"] = style.strip()
+    if auto is not None:
+        cur["auto"] = _clean_auto(auto)
+    cur["settings"] = st
+    cur["updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    if source:
+        cur["from"] = source
+    try:
+        os.makedirs(DEFAULT_ROOT, exist_ok=True)
+        tmp = _prefs_path() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(cur, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, _prefs_path())
+    except OSError as err:
+        print(f"[drama3] 设定记忆写不进去：{err}")
+    print(f"[drama3][偏好] 存全局 auto={cur['auto']} settings={st} source={source}")
+    return cur
+
+RATIO_CHOICES = [
+    "1:1 (Square)", "4:3 (Standard)", "3:2 (Photo)", "16:9 (Widescreen)",
+    "21:9 (Cinematic)", "3:4 (Portrait)", "2:3 (Portrait)", "9:16 (Portrait)",
+]
+MP_CHOICES = ["0.5MP", "0.8MP", "1.0MP", "1.5MP", "2.0MP", "2.5MP", "4.0MP"]
+
+
+# --------------------------------------------------------------------------- #
+# 配置：项目根目录（可以放多个）
+# --------------------------------------------------------------------------- #
+def _config_path() -> str:
+    return os.path.join(NODE_DIR, "config.json")
+
+
+def load_config() -> dict:
+    cfg = {"roots": [DEFAULT_ROOT], "open_on_start": False}
+    path = _config_path()
+    if os.path.isfile(path):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict):
+                roots = data.get("roots") or []
+                roots = [r for r in roots if isinstance(r, str) and r.strip()]
+                if roots:
+                    cfg["roots"] = [os.path.abspath(os.path.expanduser(r)) for r in roots]
+                cfg["open_on_start"] = bool(data.get("open_on_start"))
+        except Exception:  # noqa: BLE001 —— 配置坏了不能让面板起不来
+            pass
+    return cfg
+
+
+def save_config(cfg: dict) -> None:
+    try:
+        os.makedirs(NODE_DIR, exist_ok=True)
+        with open(_config_path(), "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh, ensure_ascii=False, indent=1)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def roots() -> list:
+    out, seen = [], set()
+    for r in list(load_config()["roots"]) + [DEFAULT_ROOT]:
+        if not os.path.isdir(r):
+            continue
+        key = os.path.normcase(os.path.abspath(r))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(os.path.abspath(r))
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# 项目读取
+# --------------------------------------------------------------------------- #
+def _is_project(path: str) -> bool:
+    return os.path.isfile(os.path.join(path, "board.json"))
+
+
+def _proj_stamp(pdir: str) -> float:
+    """项目「最近变动时间」= 目录 mtime 与关键文件 mtime 的最大值。
+
+    Windows 下原地覆盖同名文件（上传替换资产图、重跑出图）不会改目录 mtime，
+    只看目录会让面板轮询以为项目没变，图也不刷新。
+    """
+    best = 0.0
+    try:
+        best = os.path.getmtime(pdir)
+    except OSError:
+        pass
+    paths = [os.path.join(pdir, f) for f in ("board.json", "提示词.txt", "资产提示词.md")]
+    paths += [p for _no, p in _episode_files(pdir)]
+    for sub in ("资产图", "视频", "音频"):
+        d = os.path.join(pdir, sub)
+        if not os.path.isdir(d):
+            continue
+        try:
+            for f in os.listdir(d):
+                fp = os.path.join(d, f)
+                if os.path.isfile(fp):
+                    paths.append(fp)
+        except OSError:
+            continue
+    for p in paths:
+        try:
+            best = max(best, os.path.getmtime(p))
+        except OSError:
+            continue
+    return best
+
+
+def list_projects() -> list:
+    items = []
+    seen = set()
+    for root in roots():
+        try:
+            names = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for name in names:
+            p = os.path.join(root, name)
+            if not os.path.isdir(p) or not _is_project(p):
+                continue
+            real = os.path.realpath(p)
+            if real in seen:
+                continue
+            seen.add(real)
+            assets, segs, eps, vids = 0, 0, 0, 0
+            try:
+                board = _read_json(os.path.join(p, "board.json"))
+                assets = len(board.get("assets") or [])
+                segs = len(board.get("segments") or [])
+            except Exception:  # noqa: BLE001
+                pass
+            eps = len(_episode_files(p))
+            vdir = os.path.join(p, "视频")
+            if os.path.isdir(vdir):
+                vids = sum(1 for f in os.listdir(vdir) if f.lower().endswith((".mp4", ".webm")))
+            items.append({
+                "name": name,
+                "root": root,
+                "mtime": _proj_stamp(p),
+                "assets": assets,
+                "segments": segs,
+                "episodes": eps,
+                "videos": vids,
+            })
+    items.sort(key=lambda x: x.get("mtime") or 0, reverse=True)
+    return items
+
+
+def _read_json(path: str) -> dict:
+    with open(path, "r", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def _read_text(path: str) -> str:
+    if not os.path.isfile(path):
+        return ""
+    for enc in ("utf-8", "utf-8-sig", "gbk"):
+        try:
+            with open(path, "r", encoding=enc) as fh:
+                return fh.read()
+        except UnicodeDecodeError:
+            continue
+    return ""
+
+
+def _prompt_text(project_dir: str) -> str:
+    """提示词全文：优先 提示词.txt（资产 + 视频一份），老项目回退 资产提示词.md。"""
+    for name in ("提示词.txt", "资产提示词.md"):
+        text = _read_text(os.path.join(project_dir, name))
+        if text.strip():
+            return text
+    return ""
+
+
+def _episode_files(project_dir: str) -> list:
+    """剧本.txt / 剧本_02.txt / 剧本_03.txt … 按序号排，返回 [(no, path)]。
+
+    兼容老项目：技能早期写的是 剧本.md，也认。
+    """
+    out = []
+    if not os.path.isdir(project_dir):
+        return out
+    for f in os.listdir(project_dir):
+        low = f.lower()
+        if not low.startswith("剧本") or not low.endswith((".txt", ".md")):
+            continue
+        tail = os.path.splitext(f)[0][2:].strip("_- .")
+        no = 1
+        if tail.isdigit():
+            no = int(tail)
+        out.append((no, os.path.join(project_dir, f)))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def find_project(name: str) -> str:
+    """按剧名找到项目目录；不允许跳出配置的根目录。"""
+    if not name:
+        raise FileNotFoundError("没给剧名")
+    safe = os.path.basename(name.strip())
+    for root in roots():
+        p = os.path.join(root, safe)
+        if os.path.isdir(p) and _is_project(p):
+            return p
+    raise FileNotFoundError(f"没找到短剧项目「{safe}」")
+
+
+def _media_url(project: str, rel: str) -> str:
+    from urllib.parse import quote
+    return f"/drama3/api/media?project={quote(project)}&path={quote(rel)}"
+
+
+def _safe_child(project_dir: str, rel: str) -> str:
+    rel = (rel or "").replace("\\", "/").lstrip("/")
+    target = os.path.realpath(os.path.join(project_dir, rel))
+    base = os.path.realpath(project_dir)
+    if target != base and not target.startswith(base + os.sep):
+        raise PermissionError("越界了")
+    return target
+
+
+# --------------------------------------------------------------------------- #
+# 提示词.txt 的读写（面板显示的提示词一律以这份 txt 为准）
+#
+# 格式由「AutoDrama V3」技能写、面板写回时照抄同一套，改完两边不会漂：
+#
+#     剧名 · 提示词
+#
+#     资产图：画幅 4:3 (Standard)，1.5MP，40 步
+#     视频：画幅 9:16 (Portrait)，0.8MP，4 步
+#
+#     ============================================================
+#     一、资产提示词
+#     ============================================================
+#
+#     [c1] 李耀（人物）
+#     <正文>
+#
+#     ============================================================
+#     二、视频提示词（共 15 段，合计 110.0 秒）
+#     ============================================================
+#
+#     [P01] 门槛上的点头
+#     时长 5 秒 · 参考图：张子枫、风水店
+#     <正文>
+# --------------------------------------------------------------------------- #
+_BAR = "=" * 60
+_SEC_HEAD = re.compile(r"^[一二三四五六七八九十]+、")
+_BLOCK_HEAD = re.compile(r"^\[([A-Za-z0-9_-]+)\]\s*(.*)$")
+
+
+def _split_sections(text: str) -> list:
+    """按「一、」「二、」这种中文小节标题切段，返回 [(标题, 正文)]。"""
+    lines = text.splitlines()
+    marks = [(i, ln.strip()) for i, ln in enumerate(lines) if _SEC_HEAD.match(ln.strip())]
+    out = []
+    for k, (i, title) in enumerate(marks):
+        end = marks[k + 1][0] if k + 1 < len(marks) else len(lines)
+        body = [ln for ln in lines[i + 1:end] if not (ln.strip() and set(ln.strip()) == {"="})]
+        out.append((title, "\n".join(body).strip("\n")))
+    return out
+
+
+def _split_blocks(body: str) -> dict:
+    """小节正文切成 {id: 提示词正文}。
+
+    以 `[c1] 李耀（人物）` / `[P01] 门槛上的点头` 为块头；
+    视频块里那行「时长 5 秒 · 参考图：…」是元信息，不算提示词。
+    """
+    blocks, cur = {}, None
+    for ln in body.splitlines():
+        m = _BLOCK_HEAD.match(ln.strip())
+        if m:
+            cur = m.group(1)
+            blocks[cur] = {"head": m.group(2).strip(), "lines": []}
+            continue
+        if cur is None:
+            continue
+        if ln.strip().startswith("时长 "):
+            continue
+        blocks[cur]["lines"].append(ln)
+    return {k: "\n".join(v["lines"]).strip() for k, v in blocks.items()}
+
+
+def read_prompts(project_dir: str) -> dict:
+    """读 提示词.txt → {"assets": {id: 正文}, "segments": {id: 正文}}。"""
+    text = _read_text(os.path.join(project_dir, "提示词.txt"))
+    assets, segments = {}, {}
+    for title, body in _split_sections(text):
+        if "资产" in title:
+            assets.update(_split_blocks(body))
+        elif "视频" in title:
+            segments.update(_split_blocks(body))
+    return {"assets": assets, "segments": segments}
+
+
+def render_prompt_txt(board: dict) -> str:
+    """按技能那套格式把 board 重新渲染成 提示词.txt 全文。"""
+    st = board.get("settings") or {}
+    ap = board.get("_asset_params") or {}
+    vp = board.get("_video_params") or {}
+    name = board.get("name") or ""
+    lines = [f"{name} · 提示词", ""]
+
+    def _line(label, p, rk, mk):
+        ratio = p.get("ratio") or st.get(rk) or ""
+        mp = p.get("mp") or st.get(mk) or ""
+        steps = p.get("steps")
+        if not ratio and not mp:
+            return None
+        tail = f"，{steps} 步" if steps else ""
+        return f"{label}：画幅 {ratio}，{mp}{tail}"
+
+    a_line, v_line = _line("资产图", ap, "assetRatio", "assetMP"), _line("视频", vp, "videoRatio", "videoMP")
+    if a_line or v_line:
+        lines += [x for x in (a_line, v_line) if x] + [""]
+    # 提示词语言也写进 txt：人一眼能看到「这条是英文的」，技能也照这行对
+    lang = board.get("lang") or {}
+    lang_cn = {"zh": "中文", "en": "英文"}
+    la = lang.get("asset") or (board.get("settings") or {}).get("assetLang") or "zh"
+    lv = lang.get("video") or (board.get("settings") or {}).get("videoLang") or "zh"
+    lines += [f"提示词语言：资产 {lang_cn.get(la, la)} · 视频 {lang_cn.get(lv, lv)}", ""]
+    # 建图用哪份蓝图也写进来：换蓝图导致画幅/风格对不上时，能一眼看出是这份没改
+    bp_a = st.get("assetBlueprint") or DEFAULT_SETTINGS["assetBlueprint"]
+    bp_v = st.get("videoBlueprint") or DEFAULT_SETTINGS["videoBlueprint"]
+    lines += [f"生成蓝图：资产 {bp_a} · 视频 {bp_v}", ""]
+    if board.get("style"):
+        lines += [f"画风：{board['style']}", ""]
+
+    assets = board.get("assets") or []
+    kind_cn = {"character": "人物", "scene": "场景", "prop": "物品"}
+    lines += [_BAR, "一、资产提示词", _BAR, ""]
+    if assets:
+        for a in assets:
+            lines += [f"[{a.get('id')}] {a.get('name')}（{kind_cn.get(a.get('kind'), a.get('kind'))}）",
+                      (a.get("prompt") or "").strip() or "（待写）", ""]
+    else:
+        lines += ["（还没有资产）", ""]
+
+    segs = board.get("segments") or []
+    total = 0.0
+    for s in segs:
+        try:
+            total += float(s.get("sec") or s.get("duration") or 0)
+        except (TypeError, ValueError):
+            pass
+    names = {a.get("id"): a.get("name") for a in assets}
+    lines += [_BAR, f"二、视频提示词（共 {len(segs)} 段，合计 {round(total, 1)} 秒）", _BAR, ""]
+    if not segs:
+        lines += ["（还没有分段）", ""]
+    for i, s in enumerate(segs):
+        refs = "、".join(names.get(r, r) for r in (s.get("refs") or [])) or "无"
+        sec = s.get("sec") or s.get("duration") or ""
+        head = f"[{s.get('id') or f'P{i + 1:02d}'}] {s.get('title') or ''}".strip()
+        lines += [head, f"时长 {sec} 秒 · 参考图：{refs}",
+                  (s.get("prompt") or "").strip() or "（待写）", ""]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _write_text(path: str, text: str) -> bool:
+    old = None
+    if os.path.isfile(path):
+        try:
+            old = _read_text(path)
+        except Exception:  # noqa: BLE001
+            old = None
+    if old == text:
+        return False
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return True
+
+
+def save_prompt(project_dir: str, kind: str, item_id: str, text: str) -> dict:
+    """把某一条提示词写进 board.json，并把 提示词.txt 整份重写。
+
+    两边都写的原因：技能建图读的是 board.json，人看的是 提示词.txt；
+    只写一边就会出现「面板改了、重跑还是旧词」或者「面板看不到刚改的」。
+    """
+    bpath = os.path.join(project_dir, "board.json")
+    board = _read_json(bpath)
+    field = "assets" if kind == "asset" else "segments"
+    hit = None
+    for it in (board.get(field) or []):
+        if str(it.get("id")) == str(item_id):
+            hit = it
+            break
+    if hit is None:
+        raise KeyError(f"没有 {kind} {item_id}")
+    hit["prompt"] = text.strip()
+    with open(bpath, "w", encoding="utf-8") as fh:
+        json.dump(board, fh, ensure_ascii=False, indent=1)
+    _write_text(os.path.join(project_dir, "提示词.txt"), render_prompt_txt(board))
+    return board
+
+
+def build_project(name: str) -> dict:
+    pdir = find_project(name)
+    name = os.path.basename(pdir)
+
+    board = {}
+    try:
+        board = _read_json(os.path.join(pdir, "board.json"))
+    except Exception:  # noqa: BLE001
+        board = {}
+
+    # 设定显示优先级：本项目 board 里存的 → 上次用户改过的（全局记忆）→ 内置兜底。
+    # 这样新项目一打开，看到的就是上次那套，不用重新填。
+    prefs = load_prefs()
+    settings = dict(DEFAULT_SETTINGS)
+    settings.update(prefs.get("settings") or {})
+    for k, v in (board.get("settings") or {}).items():
+        # 只收认识的字符串键：老 board 里可能混着空串/数字，别它们顶掉兜底值
+        if isinstance(v, str) and v.strip() and k in PREFS_KEYS:
+            settings[k] = v.strip()
+    # 语言只认 zh / en（手改 board 写成别的就退回中文，别把技能搞懵）
+    for k in LANG_KEYS:
+        if settings.get(k) not in LANG_CHOICES:
+            settings[k] = DEFAULT_SETTINGS[k]
+    # 蓝图名去扩展名；写空了（比如清空输入框）就回到兜底
+    for k in BP_KEYS:
+        val = settings.get(k) or ""
+        if val.lower().endswith(".json"):
+            val = val[:-5].strip()
+        settings[k] = val or DEFAULT_SETTINGS[k]
+    style_val = board.get("style") or prefs.get("style") or ""
+    # 用户 2026-12-05 明确要求：偏好只能来自独立的全局记忆文件，
+    # 不许在打开旧项目时反手把它的设定倒进全局。这里不做任何迁移写入。
+
+    # 提示词以 提示词.txt 为准（用户可能在 txt 里直接改过），txt 里缺这条才回退 board
+    prompts = read_prompts(pdir)
+
+    # 资产：board 里没有 file 字段时按「资产图/<名字>.png」找
+    assets, stats = [], {k: 0 for k in KIND_LABEL}
+    for a in (board.get("assets") or []):
+        aid = a.get("id") or ""
+        akind = a.get("kind") or "character"
+        aname = a.get("name") or aid
+        rel = a.get("file") or f"资产图/{aname}.png"
+        path = _safe_child(pdir, rel)
+        exists = os.path.isfile(path)
+        if exists:
+            stats[akind] = stats.get(akind, 0) + 1
+        assets.append({
+            "id": aid, "kind": akind, "kindLabel": KIND_LABEL.get(akind, akind),
+            "name": aname,
+            "prompt": prompts["assets"].get(aid) or a.get("prompt") or "",
+            "rel": rel.replace("\\", "/"), "exists": exists,
+            "url": _media_url(name, rel.replace("\\", "/")) if exists else "",
+            "size": os.path.getsize(path) if exists else 0,
+            # 单张图的 mtime：前端拿它做 &t= 缓存键，同名覆盖后才能换上新图
+            "mtime": int(os.path.getmtime(path) * 1000) if exists else 0,
+        })
+
+    episodes = []
+    for no, path in _episode_files(pdir):
+        episodes.append({
+            "no": no,
+            "label": "第一部分" if no == 1 else f"第{_cn(no)}部分",
+            "file": os.path.basename(path),
+            "text": _read_text(path),
+        })
+    if not episodes and board.get("script"):
+        episodes.append({"no": 1, "label": "第一部分", "file": "", "text": board["script"]})
+
+    segs = []
+    for i, s in enumerate(board.get("segments") or []):
+        sid = s.get("id") or f"P{i + 1:02d}"
+        segs.append({
+            "id": sid,
+            "title": s.get("title") or "",
+            "sec": s.get("sec"),
+            "prompt": prompts["segments"].get(sid) or s.get("prompt") or "",
+            "refs": s.get("refs") or [],
+            # 多集项目用 ep 分组（技能没写就是第一部分）
+            "ep": int(s.get("ep") or s.get("episode") or 1),
+        })
+
+    videos = []
+    vdir = os.path.join(pdir, "视频")
+    if os.path.isdir(vdir):
+        for f in sorted(os.listdir(vdir)):
+            if f.lower().endswith((".mp4", ".webm", ".mov")):
+                full = os.path.join(vdir, f)
+                videos.append({
+                    "name": f, "size": os.path.getsize(full),
+                    "url": _media_url(name, f"视频/{f}"),
+                    "mtime": int(os.path.getmtime(full) * 1000),
+                })
+
+    return {
+        "ok": True,
+        "name": name,
+        "path": pdir,
+        "title": board.get("title") or name,
+        "style": style_val,
+        "settings": settings,
+        "assets": assets,
+        "stats": stats,
+        "episodes": episodes,
+        "segments": segs,
+        "videos": videos,
+        "promptText": _prompt_text(pdir),
+        "assetPromptText": _prompt_text(pdir),
+        # 面板两个蓝图输入框的候选（subgraphs 里实际有的），做成下拉就不会填错名
+        "blueprints": list_blueprints(),
+        # 自动开关：本项目 board 里有就照本项目的；没有就用全局「上次设定」，
+        # 都不存在才 False。用户 2026-12-05 明确要求：偏好存全局文件，不翻旧项目。
+        "auto": _project_auto(board, prefs),
+        "mtime": _proj_stamp(pdir),
+    }
+
+
+def list_blueprints() -> list:
+    """ComfyUI 里现有的自定义蓝图名（不带 .json），给面板做候选列表。"""
+    d = os.path.join(BASE, "user", "default", "subgraphs")
+    try:
+        names = [os.path.splitext(f)[0] for f in os.listdir(d) if f.lower().endswith(".json")]
+    except OSError:
+        return []
+    return sorted(n for n in names if not n.startswith("."))
+
+
+def _project_auto(board: dict, prefs: dict) -> dict:
+    """给面板显示用的自动开关：全局「上次设定」优先 > 本项目 board > False。
+
+    用户 2026-12-05 明确要求「上次怎么设的，新项目就该记住」，所以全局优先；
+    全局没写过才退回本项目 board。绝不读别的项目目录。
+    """
+    local = board.get("auto") if isinstance(board.get("auto"), dict) else {}
+    remembered = (prefs or {}).get("auto") or {}
+    out = {}
+    for k in ("asset", "video"):
+        if k in remembered:
+            out[k] = bool(remembered.get(k))
+        elif k in local:
+            out[k] = bool(local[k])
+        else:
+            out[k] = False
+    return out
+
+
+_CN = "零一二三四五六七八九十"
+
+
+def _cn(n: int) -> str:
+    if 0 <= n < len(_CN):
+        return _CN[n]
+    if n < 20:
+        return "十" + (_CN[n - 10] if n > 10 else "")
+    return str(n)
+
+
+# --------------------------------------------------------------------------- #
+# 路由
+# --------------------------------------------------------------------------- #
+routes = PromptServer.instance.routes
+
+
+@routes.get("/drama3/api/projects")
+async def _api_projects(request):
+    projs = list_projects()
+    # 下拉候选：内置常见枚举 + 各项目实际用过的值（技能的蓝图默认值不一定在常见表里，
+    # 比如视频就是 "9:16 (Portrait Widescreen)"，硬编码会漏）
+    ratios, mps = list(RATIO_CHOICES), list(MP_CHOICES)
+    sources = []
+    for p in projs:
+        try:
+            sources.append(_read_json(os.path.join(p["root"], p["name"], "board.json")).get("settings") or {})
+        except Exception:  # noqa: BLE001
+            pass
+    sources.append(load_prefs().get("settings") or {})
+    for st in sources:
+        for k in ("assetRatio", "videoRatio"):
+            v = st.get(k)
+            if v and v not in ratios:
+                ratios.append(v)
+        for k in ("assetMP", "videoMP"):
+            v = st.get(k)
+            if v and v not in mps:
+                mps.append(v)
+    return web.json_response({
+        "ok": True,
+        "roots": roots(),
+        "defaultRoot": DEFAULT_ROOT,
+        "projects": projs,
+        "enums": {"ratio": ratios, "mp": mps},
+    })
+
+
+@routes.get("/drama3/api/project")
+async def _api_project(request):
+    name = request.query.get("name") or ""
+    try:
+        data = build_project(name)
+    except FileNotFoundError as err:
+        return web.json_response({"ok": False, "error": str(err)}, status=404)
+    except Exception as err:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": f"{type(err).__name__}: {err}"}, status=500)
+    return web.json_response(data)
+
+
+@routes.get("/drama3/api/media")
+async def _api_media(request):
+    name = request.query.get("project") or ""
+    rel = request.query.get("path") or ""
+    try:
+        pdir = find_project(name)
+        target = _safe_child(pdir, rel)
+    except Exception as err:  # noqa: BLE001
+        return web.Response(status=404, text=str(err))
+    if not os.path.isfile(target):
+        return web.Response(status=404, text="文件不在")
+    resp = web.FileResponse(target)
+    ctype, _ = mimetypes.guess_type(target)
+    if ctype:
+        resp.headers["Content-Type"] = ctype
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@routes.post("/drama3/api/update")
+async def _api_update(request):
+    """改设定 / 风格 / 分集剧本正文，写回 board.json 和 剧本*.txt。"""
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": "body 不是 JSON"}, status=400)
+    name = body.get("name") or ""
+    try:
+        pdir = find_project(name)
+    except FileNotFoundError as err:
+        return web.json_response({"ok": False, "error": str(err)}, status=404)
+
+    bpath = os.path.join(pdir, "board.json")
+    try:
+        board = _read_json(bpath)
+    except Exception:  # noqa: BLE001
+        board = {}
+
+    changed = []
+    if isinstance(body.get("style"), str) and body["style"] != board.get("style"):
+        board["style"] = body["style"]
+        changed.append("style")
+    if isinstance(body.get("settings"), dict):
+        # 白名单 + 规范化（语言只认 zh/en、蓝图名去 .json），歪值写不进来
+        clean = _clean_settings(body["settings"])
+        st = dict(board.get("settings") or {})
+        for k, v in clean.items():
+            if st.get(k) != v:
+                st[k] = v
+                changed.append(f"settings.{k}")
+        # 用户把蓝图名清空 = 想回到默认那份，记成兜底值而不是留空
+        for k in BP_KEYS:
+            if k in body["settings"] and not clean.get(k):
+                if st.get(k) != DEFAULT_SETTINGS[k]:
+                    st[k] = DEFAULT_SETTINGS[k]
+                    changed.append(f"settings.{k}")
+        board["settings"] = st
+    # 自动设置是两个布尔开关（auto.asset / auto.video），跟字符串型 settings 分开处理
+    if isinstance(body.get("auto"), dict):
+        au = dict(board.get("auto") or {})
+        for k in ("asset", "video"):
+            if k in body["auto"]:
+                au[k] = bool(body["auto"][k])
+        if au != (board.get("auto") or {}):
+            board["auto"] = au
+            changed.append("auto")
+    if changed:
+        with open(bpath, "w", encoding="utf-8") as fh:
+            json.dump(board, fh, ensure_ascii=False, indent=1)
+        # 用户在这一部剧里改过风格/设定/自动开关 → 记成「下次的默认值」。
+        # auto 也存全局：用户 2026-12-05 明确要求偏好不靠翻旧项目，靠全局文件记住。
+        pref_changed = any(c.startswith("settings") or c in ("style", "auto") for c in changed)
+        if pref_changed:
+            au = board.get("auto") if isinstance(body.get("auto"), dict) else None
+            # 清空蓝图输入框 = 回到默认那份，记忆里也要记默认值，别留着旧名字
+            pref_st = dict(_clean_settings(body.get("settings") or {}))
+            for k in BP_KEYS:
+                if k in (body.get("settings") or {}) and not pref_st.get(k):
+                    pref_st[k] = DEFAULT_SETTINGS[k]
+            save_prefs(style=body.get("style"),
+                       settings=pref_st if isinstance(body.get("settings"), dict) else None,
+                       auto=au, source=name)
+        # 设定/画幅变了 → 提示词.txt 头部那几行也得跟着变，不然两边对不上
+        if any(c.startswith("settings") or c == "style" for c in changed):
+            _write_text(os.path.join(pdir, "提示词.txt"), render_prompt_txt(board))
+
+    for ep in (body.get("episodes") or []):
+        fname = os.path.basename(ep.get("file") or "")
+        text = ep.get("text")
+        if fname and isinstance(text, str):
+            with open(os.path.join(pdir, fname), "w", encoding="utf-8") as fh:
+                fh.write(text)
+            changed.append(fname)
+
+    return web.json_response({"ok": True, "changed": changed,
+                              "project": build_project(name)})
+
+
+@routes.post("/drama3/api/prompt/save")
+async def _api_prompt_save(request):
+    """改某一条提示词（资产 / 视频段），写回 board.json + 提示词.txt。"""
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": "body 不是 JSON"}, status=400)
+    name = body.get("name") or ""
+    kind = "asset" if (body.get("kind") or "asset") == "asset" else "segment"
+    item_id = str(body.get("id") or "")
+    text = body.get("text")
+    if not isinstance(text, str):
+        return web.json_response({"ok": False, "error": "text 必须是字符串"}, status=400)
+    try:
+        pdir = find_project(name)
+    except FileNotFoundError as err:
+        return web.json_response({"ok": False, "error": str(err)}, status=404)
+    try:
+        save_prompt(pdir, kind, item_id, text)
+    except KeyError as err:
+        return web.json_response({"ok": False, "error": str(err)}, status=404)
+    except Exception as err:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": f"{type(err).__name__}: {err}"}, status=500)
+    return web.json_response({"ok": True, "project": build_project(name)})
+
+
+@routes.post("/drama3/api/asset/delete")
+async def _api_asset_delete(request):
+    """删资产图。
+    fileOnly=1 → 只删磁盘上的图，asset 记录和提示词全保留（卡片变空框，还能再上传）；
+    否则       → 连 board.json 里的资产记录一起删（deleteFile=1 时也删文件）。
+    """
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": "body 不是 JSON"}, status=400)
+    name = body.get("name") or ""
+    aid = body.get("id") or ""
+    try:
+        pdir = find_project(name)
+    except FileNotFoundError as err:
+        return web.json_response({"ok": False, "error": str(err)}, status=404)
+    bpath = os.path.join(pdir, "board.json")
+    board = _read_json(bpath)
+    hit = None
+    for a in (board.get("assets") or []):
+        if a.get("id") == aid:
+            hit = a
+            break
+    if hit is None:
+        return web.json_response({"ok": False, "error": "没这个资产"}, status=404)
+
+    rel = hit.get("file") or f"资产图/{hit.get('name') or aid}.png"
+    removed = False
+    try:
+        target = _safe_child(pdir, rel)
+        if os.path.isfile(target):
+            os.remove(target)
+            removed = True
+    except Exception:  # noqa: BLE001
+        pass
+
+    file_only = bool(body.get("fileOnly"))
+    if not file_only:
+        board["assets"] = [a for a in (board.get("assets") or []) if a.get("id") != aid]
+        with open(bpath, "w", encoding="utf-8") as fh:
+            json.dump(board, fh, ensure_ascii=False, indent=1)
+
+    return web.json_response({"ok": True, "removed": removed,
+                              "fileOnly": file_only, "project": build_project(name)})
+
+
+@routes.post("/drama3/api/asset/replace")
+async def _api_asset_replace(request):
+    """用上传的图替换某个资产的资产图。"""
+    reader = await request.multipart()
+    fields, file_bytes, filename = {}, None, ""
+    async for part in reader:
+        if part.name == "file":
+            filename = part.filename or "upload.png"
+            file_bytes = await part.read()
+        else:
+            fields[part.name] = await part.text()
+    if file_bytes is None:
+        return web.json_response({"ok": False, "error": "没收到文件"}, status=400)
+    name = fields.get("name") or ""
+    aid = fields.get("id") or ""
+    pdir = find_project(name)
+    bpath = os.path.join(pdir, "board.json")
+    board = _read_json(bpath)
+    target_asset = None
+    for a in (board.get("assets") or []):
+        if a.get("id") == aid:
+            target_asset = a
+            break
+    if target_asset is None:
+        return web.json_response({"ok": False, "error": "没这个资产"}, status=404)
+    ext = os.path.splitext(filename)[1].lower() or ".png"
+    rel = target_asset.get("file") or f"资产图/{target_asset.get('name') or aid}{ext}"
+    dest = _safe_child(pdir, rel)
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    with open(dest, "wb") as fh:
+        fh.write(file_bytes)
+    target_asset["file"] = rel.replace("\\", "/")
+    with open(bpath, "w", encoding="utf-8") as fh:
+        json.dump(board, fh, ensure_ascii=False, indent=1)
+    return web.json_response({"ok": True, "project": build_project(name)})
+
+
+@routes.post("/drama3/api/asset/upload")
+async def _api_asset_upload(request):
+    """画布节点上的「选择文件上传」：按 剧名 + 资产名 覆盖 资产图/<名字>.<ext>。
+
+    和 /asset/replace 的区别：那边要 board.json 里的资产 id，这边只认名字，
+    所以画布上随便一个资产名都能传图，不要求它已经在 board 里登记过。
+    """
+    reader = await request.multipart()
+    fields, blob, filename = {}, None, ""
+    async for part in reader:
+        if part.name == "file":
+            filename = part.filename or "upload.png"
+            blob = await part.read()
+        else:
+            fields[part.name] = await part.text()
+    if not blob:
+        return web.json_response({"ok": False, "error": "没收到文件"}, status=400)
+
+    name = _clean_token(fields.get("name") or "")
+    if not name:
+        return web.json_response({"ok": False, "error": "资产名留空"}, status=400)
+    stem, ext = os.path.splitext(name)
+    ext = (ext or os.path.splitext(filename)[1] or ".png").lower()
+    if ext not in _IMG_EXT:
+        ext = ".png"
+    stem = stem or name
+
+    try:
+        pdir = _project_dir(fields.get("project") or "")
+    except Exception as err:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": str(err)}, status=404)
+
+    adir = os.path.join(pdir, "资产图")
+    os.makedirs(adir, exist_ok=True)
+    dest = _safe_child(pdir, f"资产图/{stem}{ext}")
+
+    # 同名但别的后缀（老图是 .png、这次传 .jpg）要删掉，否则 _asset_file 还会先命中老图
+    removed = []
+    for old in _IMG_EXT:
+        p = os.path.join(adir, stem + old)
+        if os.path.isfile(p) and os.path.realpath(p) != os.path.realpath(dest):
+            try:
+                os.remove(p)
+                removed.append(os.path.basename(p))
+            except OSError:
+                pass
+
+    tmp = dest + ".uploading"
+    with open(tmp, "wb") as fh:
+        fh.write(blob)
+    os.replace(tmp, dest)          # 原子替换，前端轮询不会读到半个文件
+
+    # board.json 里有同名资产就把 file 字段对齐，面板那边也就跟着显示
+    note = ""
+    bpath = os.path.join(pdir, "board.json")
+    if os.path.isfile(bpath):
+        try:
+            board = _read_json(bpath)
+            hit = None
+            for a in (board.get("assets") or []):
+                if (a.get("name") or "").strip() == stem:
+                    hit = a
+                    break
+            if hit is not None:
+                hit["file"] = f"资产图/{stem}{ext}"
+                with open(bpath, "w", encoding="utf-8") as fh:
+                    json.dump(board, fh, ensure_ascii=False, indent=1)
+                note = "已同步 board.json"
+        except Exception:  # noqa: BLE001
+            pass
+
+    st = os.stat(dest)
+    return web.json_response({
+        "ok": True,
+        "name": stem,
+        "rel": f"资产图/{stem}{ext}",
+        "removed": removed,
+        "note": note,
+        "mtime": int(st.st_mtime * 1000),
+        "size": st.st_size,
+    })
+
+
+@routes.post("/drama3/api/focus")
+async def _api_focus(request):
+    """让短剧面板「当前项目」切成指定项目（技能建完工作流后调这个）。
+
+    只切项目，**不弹面板**（用户 2026-12-05 明确要求：技能建图时别把短剧页面顶出来，
+    用户自己点顶部「短剧」按钮才打开；面板本来就开着的话，就地在里面切过去）。
+
+    实现：send_sync 推 `drama3.open`，`open: False` 让 drama_panel.js 只写
+    localStorage、面板开着才 postMessage 让 iframe 换项目，关着就什么都不做。
+    """
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": "body 不是 JSON"}, status=400)
+    name = _clean_token(str(body.get("project") or ""))
+    if not name:
+        return web.json_response({"ok": False, "error": "没给 project"}, status=400)
+    try:
+        pdir = find_project(name)
+    except FileNotFoundError as err:
+        return web.json_response({"ok": False, "error": str(err)}, status=404)
+    sent = False
+    try:
+        PromptServer.instance.send_sync(
+            "drama3.open", {"project": os.path.basename(pdir), "open": False})
+        sent = True
+    except Exception as err:  # noqa: BLE001
+        print(f"[drama3] 推面板切换事件失败：{err}")
+    print(f"[drama3][切换] 面板当前项目={os.path.basename(pdir)} sent={sent}（不弹窗）")
+    return web.json_response({"ok": sent, "project": os.path.basename(pdir), "opened": False})
+
+
+@routes.get("/drama3/ui")
+async def _ui(request):
+    path = os.path.join(NODE_DIR, "web", "panel.html")
+    return web.FileResponse(path, headers={"Cache-Control": "no-store"})
+
+
+# --------------------------------------------------------------------------- #
+# 节点
+# --------------------------------------------------------------------------- #
+class Drama3PanelNode:
+    """执行它 = 让前端把短剧面板弹出来，同时把当前项目名往后传。"""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "project": ("STRING", {"default": "", "multiline": False,
+                                       "tooltip": "剧名；留空则面板打开上次看的项目"}),
+            },
+            "optional": {
+                "open_panel": ("BOOLEAN", {"default": True}),
+            },
+        }
+
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("project",)
+    FUNCTION = "run"
+    CATEGORY = "🎬 短剧"
+    OUTPUT_NODE = True
+    DESCRIPTION = "打开短剧面板（剧本 / 提示词 / 资产 / 视频）"
+
+    def run(self, project="", open_panel=True):
+        proj = (project or "").strip()
+        if not proj:
+            try:
+                items = list_projects()
+                proj = items[0]["name"] if items else ""
+            except Exception:  # noqa: BLE001
+                proj = ""
+        if open_panel:
+            try:
+                PromptServer.instance.send_sync("drama3.open", {"project": proj})
+            except Exception:  # noqa: BLE001
+                pass
+        return {"ui": {"text": [proj]}, "result": (proj,)}
+
+
+# --------------------------------------------------------------------------- #
+# 项目文件定位（资产图 / 视频节点用）
+# --------------------------------------------------------------------------- #
+_IMG_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+_BAD_CHARS = '<>:"|?*'
+
+
+def _clean_token(text: str) -> str:
+    """把界面上填的名字洗成安全的单段路径：只留最后一段，去掉非法字符。"""
+    s = (text or "").strip().replace("\\", "/").split("/")[-1]
+    for ch in _BAD_CHARS:
+        s = s.replace(ch, "")
+    return s.strip(" .")
+
+
+def _project_dir(project: str) -> str:
+    token = _clean_token(project)
+    if token:
+        for root in roots():
+            d = os.path.join(root, token)
+            if os.path.isdir(d):
+                return d
+        raise FileNotFoundError(f"output 下没有项目「{token}」")
+    items = list_projects()
+    if not items:
+        raise FileNotFoundError("output 下还没有短剧项目")
+    return os.path.join(items[0]["root"], items[0]["name"])
+
+
+def _asset_file(project: str, name: str) -> tuple:
+    """按剧名 + 资产名找到 资产图/ 里的那张图，返回 (项目目录, 图片绝对路径)。"""
+    pdir = _project_dir(project)
+    stem = _clean_token(name)
+    if not stem:
+        raise FileNotFoundError("资产名留空")
+    adir = os.path.join(pdir, "资产图")
+    cand = ([stem] if os.path.splitext(stem)[1].lower() in _IMG_EXT
+            else [stem + e for e in _IMG_EXT])
+    for fn in cand:
+        p = os.path.join(adir, fn)
+        if os.path.isfile(p):
+            return pdir, p
+    if os.path.isdir(adir):
+        low = {f.lower(): f for f in os.listdir(adir)}
+        for fn in cand:
+            hit = low.get(fn.lower())
+            if hit:
+                return pdir, os.path.join(adir, hit)
+    raise FileNotFoundError(f"{os.path.basename(pdir)}/资产图 里没有「{stem}」")
+
+
+def _load_image_tensor(path: str):
+    """读图成 ComfyUI 的 IMAGE(1,H,W,3) + MASK(1,H,W)，带 alpha 时 mask = 1-alpha。"""
+    from PIL import Image, ImageOps
+    import numpy as np
+    import torch
+
+    img = Image.open(path)
+    img = ImageOps.exif_transpose(img)
+    if img.mode == "I":
+        img = img.point(lambda i: i * (1 / 255))
+    has_alpha = "A" in img.getbands()
+    alpha = None
+    if has_alpha:
+        alpha = np.array(img.getchannel("A")).astype(np.float32) / 255.0
+    arr = np.array(img.convert("RGB")).astype(np.float32) / 255.0
+    image = torch.from_numpy(arr)[None,]
+    if alpha is not None:
+        mask = torch.from_numpy(1.0 - alpha)[None,]
+    else:
+        mask = torch.zeros((1, 64, 64), dtype=torch.float32)
+    return image, mask
+
+
+@routes.get("/drama3/api/asset/stat")
+async def _api_asset_stat(request):
+    """给画布上的资产图节点轮询用：一次问多个资产名，回 mtime + 访问地址。"""
+    project = request.query.get("project") or ""
+    names = [n for n in (request.query.get("names") or "").split(",") if n.strip()]
+    items = {}
+    for nm in names:
+        try:
+            pdir, path = _asset_file(project, nm)
+            st = os.stat(path)
+            rel = os.path.relpath(path, pdir).replace("\\", "/")
+            items[nm] = {
+                "exists": True,
+                "mtime": int(st.st_mtime * 1000),
+                "size": st.st_size,
+                "rel": rel,
+                "project": os.path.basename(pdir),
+                "url": f"/drama3/api/media?project={quote(os.path.basename(pdir))}"
+                       f"&path={quote(rel)}",
+            }
+        except Exception as err:  # noqa: BLE001
+            items[nm] = {"exists": False, "error": str(err)}
+    return web.json_response({"ok": True, "items": items})
+
+
+@routes.get("/drama3/api/video/stat")
+async def _api_video_stat(request):
+    """给画布上的「视频保存」节点轮询用：一次问多个段名，回文件在不在 + 地址。
+
+    为什么要这个接口：以前节点上的视频只靠「存完回传 + 记进节点 properties」，
+    重启 ComfyUI 或重新打开工作流，properties 里没有这条就什么都不显示。
+    改成每次打开都按 `项目/视频/<名字>.mp4` 查磁盘，文件在就放出来。
+    """
+    project = request.query.get("project") or ""
+    names = [n for n in (request.query.get("names") or "").split(",") if n.strip()]
+    items = {}
+    for nm in names:
+        try:
+            pdir = _project_dir(project)
+            stem = _clean_token(nm) or "video"
+            vdir = os.path.join(pdir, "视频")
+            path = None
+            for ext in ("mp4", "webm"):          # 同名的两个都有就取新的那个
+                cand = os.path.join(vdir, f"{stem}.{ext}")
+                if os.path.isfile(cand):
+                    if path is None or os.path.getmtime(cand) > os.path.getmtime(path):
+                        path = cand
+            if not path:
+                raise FileNotFoundError(f"视频/{stem}.mp4 还没生成")
+            st = os.stat(path)
+            rel = os.path.relpath(path, pdir).replace("\\", "/")
+            items[nm] = {
+                "exists": True,
+                "mtime": int(st.st_mtime * 1000),
+                "size": st.st_size,
+                "rel": rel,
+                "name": os.path.basename(path),
+                "project": os.path.basename(pdir),
+                "url": f"/drama3/api/media?project={quote(os.path.basename(pdir))}"
+                       f"&path={quote(rel)}",
+            }
+        except Exception as err:  # noqa: BLE001
+            items[nm] = {"exists": False, "error": str(err)}
+    return web.json_response({"ok": True, "items": items})
+
+
+# --------------------------------------------------------------------------- #
+# 节点：资产图加载 / 视频保存
+# --------------------------------------------------------------------------- #
+class DramaLoadAssetImage:
+    """按「剧名 + 资产名」读 output/<剧名>/资产图/<名字>.png。
+
+    和内置 LoadImage 的区别：不认 input 目录、不认上传的临时文件，只认项目里的资产图。
+    同名文件被重跑/替换后，`IS_CHANGED` 跟着 mtime 变，节点会重新执行；
+    画布上的预览由前端每 3 秒比对一次 mtime，文件一变图就换（不用重新跑）。
+    """
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "project": ("STRING", {"default": "", "multiline": False,
+                                       "tooltip": "剧名，如 万峰谷之约；留空 = output 下最近改过的项目"}),
+                "name": ("STRING", {"default": "", "multiline": False,
+                                    "tooltip": "资产名，如 张子枫（不用写扩展名）"}),
+            }
+        }
+
+    RETURN_TYPES = ("IMAGE", "MASK")
+    RETURN_NAMES = ("image", "mask")
+    FUNCTION = "run"
+    CATEGORY = "🎬 短剧"
+    DESCRIPTION = "从项目 资产图/ 里按名字取图；同名文件被替换后自动更新"
+
+    @classmethod
+    def IS_CHANGED(cls, project="", name="", **kwargs):
+        try:
+            _pdir, path = _asset_file(project, name)
+            st = os.stat(path)
+            return f"{path}|{st.st_mtime_ns}|{st.st_size}"
+        except Exception as err:  # noqa: BLE001
+            return f"missing|{err}"
+
+    def run(self, project="", name=""):
+        pdir, path = _asset_file(project, name)
+        image, mask = _load_image_tensor(path)
+        st = os.stat(path)
+        title = os.path.basename(pdir)
+        rel = os.path.relpath(path, pdir).replace("\\", "/")
+        print(f"[短剧] 资产图 {title}/{rel} -> {image.shape[2]}x{image.shape[1]}")
+        return {
+            "ui": {"drama_asset": [{
+                "project": title, "name": name, "rel": rel,
+                "mtime": int(st.st_mtime * 1000),
+                "url": f"/drama3/api/media?project={quote(title)}&path={quote(rel)}",
+            }]},
+            "result": (image, mask),
+        }
+
+
+class DramaSaveVideo:
+    """把视频存进 output/<剧名>/视频/<名字>.mp4，并让节点一直显示这段视频。
+
+    文件名固定（同名直接覆盖），所以文件系统里的路径不会越攒越乱；
+    存完把文件名回给前端，前端记进节点属性里 —— 重启 ComfyUI、重开工作流，
+    节点上还是这段视频。
+    """
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "video": ("VIDEO",),
+                "project": ("STRING", {"default": "", "multiline": False,
+                                       "tooltip": "剧名；留空 = output 下最近改过的项目"}),
+                "name": ("STRING", {"default": "", "multiline": False,
+                                    "tooltip": "视频名，如 PT01E01；留空则叫 video"}),
+            },
+            "optional": {
+                "format": (["mp4", "webm"], {"default": "mp4"}),
+            },
+        }
+
+    RETURN_TYPES = ("VIDEO",)
+    RETURN_NAMES = ("video",)
+    FUNCTION = "run"
+    OUTPUT_NODE = True
+    CATEGORY = "🎬 短剧"
+    DESCRIPTION = "存到项目 视频/ 目录并固定文件名；节点上常驻显示最后保存的视频"
+
+    def run(self, video, project="", name="", format="mp4"):
+        from comfy_api.latest import Types
+
+        pdir = _project_dir(project)
+        title = os.path.basename(pdir)
+        stem = _clean_token(name) or "video"
+        ext = format if format in ("mp4", "webm") else "mp4"
+        vdir = os.path.join(pdir, "视频")
+        os.makedirs(vdir, exist_ok=True)
+        target = os.path.join(vdir, f"{stem}.{ext}")
+        tmp = os.path.join(vdir, f".{stem}.saving.{ext}")
+        video.save_to(tmp, format=Types.VideoContainer(ext), codec=Types.VideoCodec("auto"))
+        try:
+            os.replace(tmp, target)          # 同名覆盖成新片子
+        except OSError:
+            # 目标正被播放器/面板占用：重试几次，实在换不掉再兜到 视频/_未归档/。
+            # 以前直接写 `<名字>_时间戳.mp4`，面板会把这条当成「另一段视频」列出来，
+            # 而跳过判断只认 `<段id>.mp4`，于是下一轮又判「没出片」→ 重跑一遍。
+            moved = False
+            for _ in range(10):
+                time.sleep(0.3)
+                try:
+                    os.replace(tmp, target)
+                    moved = True
+                    break
+                except OSError:
+                    try:                     # 目标被锁死就先删再换（同名覆盖本来就是这意思）
+                        os.remove(target)
+                        os.replace(tmp, target)
+                        moved = True
+                        break
+                    except OSError:
+                        continue
+            if not moved:
+                hold = os.path.join(vdir, "_未归档")
+                os.makedirs(hold, exist_ok=True)
+                target = os.path.join(hold, f"{stem}_{int(time.time())}.{ext}")
+                os.replace(tmp, target)
+                print(f"[短剧] 目标视频被占用，这次先放到 {target}（不在面板列表里）")
+        mtime = int(os.path.getmtime(target) * 1000)
+        size = os.path.getsize(target)
+        rel = os.path.relpath(target, pdir).replace("\\", "/")
+        print(f"[短剧] 视频已存 {target}（{round(size / 1048576, 1)} MB）")
+        return {
+            "ui": {"drama_video": [{
+                "filename": os.path.basename(target),
+                "subfolder": f"{title}/视频",
+                "type": "output",
+                "project": title, "name": stem,
+                "mtime": mtime, "size": size,
+                "path": target, "rel": rel,
+                # 和轮询接口给同一个地址，前端就不用因为换了 URL 把视频重载一遍
+                "url": f"/drama3/api/media?project={quote(title)}&path={quote(rel)}",
+            }]},
+            "result": (video,),
+        }
+
+
+# --------------------------------------------------------------------------- #
+# 节点注册
+# --------------------------------------------------------------------------- #
+NODE_CLASS_MAPPINGS = {
+    "Drama3Panel": Drama3PanelNode,
+    "DramaLoadAssetImage": DramaLoadAssetImage,
+    "DramaSaveVideo": DramaSaveVideo,
+}
+
+NODE_DISPLAY_NAME_MAPPINGS = {
+    "Drama3Panel": "🎬 短剧面板",
+    "DramaLoadAssetImage": "🎬 资产图加载",
+    "DramaSaveVideo": "🎬 视频保存",
+}
+
+__all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
+
+# 首次加载时把项目根建出来，省得用户自己 mkdir
+try:
+    os.makedirs(DEFAULT_ROOT, exist_ok=True)
+except Exception:  # noqa: BLE001
+    pass

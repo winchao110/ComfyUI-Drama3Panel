@@ -1,0 +1,12 @@
+[project]
+name = "comfyui-drama3panel"
+version = "1.0.0"
+description = "顶部「短剧」按钮 + 覆盖式项目面板（剧本 / 提示词 / 资产 / 视频），配合 AutoDrama V3（自动短剧V3）Agent 技能自动生成短剧"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+dependencies = []
+
+[tool.comfy]
+PublisherId = "winchao110"
+DisplayName = "短剧面板 Drama3Panel"
+Icon = "🎬"
