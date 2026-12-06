@@ -10,15 +10,26 @@
  *   iframe 里是独立文档，互不污染，关掉也不留残余监听。
  *
  * 面板打开哪一页、看哪个项目，全在 iframe 内部自己管；外面只负责开关和传初始项目。
+ *
+ * 窗口形态（2026-12-06 用户要求）：浮窗可以拖拉改大小。
+ *   容器用绝对定位 + 显式 px 几何，八条边/角各挂一个拖拽热区；
+ *   松手时把 w/h/left/top 存进 localStorage（drama3.winSize），下次打开还是这个大小。
+ *   拖动过程中把 iframe 的 pointer-events 关掉，否则鼠标一进 iframe 父页就收不到 mousemove。
  */
 import { app } from "../../scripts/app.js";
 
 const ROUTE = "/drama3";
 const STORE_KEY = "drama3.lastProject";
+const STORE_SIZE = "drama3.winSize";
+const MIN_W = 880;
+const MIN_H = 560;
+const EDGE = 8;          // 窗口离视口至少留这么多
 
 let overlay = null;
 let frame = null;
+let wrapEl = null;
 let btnEl = null;
+let geom = null;         // {w,h,left,top}
 // 面板刚打开/还在加载时 postMessage 可能丢，先记下来等 iframe onload 补发
 let pendingProject = "";
 
@@ -27,26 +38,145 @@ function panelUrl(project) {
   return `${ROUTE}/ui${q}`;
 }
 
+/* ───────────── 窗口几何：默认居中铺大，之后记用户拖出来的尺寸 ───────────── */
+
+function defaultGeom() {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const w = Math.min(1520, Math.round(vw * 0.96));
+  const h = Math.min(940, Math.round(vh * 0.94));
+  return { w, h, left: Math.round((vw - w) / 2), top: Math.round((vh - h) / 2) };
+}
+
+/** 尺寸/位置全夹到视口里：够不着的地方拉回来，最小尺寸兜底。 */
+function clampGeom(g) {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const maxW = Math.max(MIN_W, vw - EDGE * 2);
+  const maxH = Math.max(MIN_H, vh - EDGE * 2);
+  const w = Math.min(Math.max(Math.round(g.w) || MIN_W, Math.min(MIN_W, maxW)), maxW);
+  const h = Math.min(Math.max(Math.round(g.h) || MIN_H, Math.min(MIN_H, maxH)), maxH);
+  const left = Math.min(Math.max(Math.round(g.left ?? 0), EDGE), Math.max(EDGE, vw - w - EDGE));
+  const top = Math.min(Math.max(Math.round(g.top ?? 0), EDGE), Math.max(EDGE, vh - h - EDGE));
+  return { w, h, left, top };
+}
+
+function loadGeom() {
+  const d = defaultGeom();
+  try {
+    const s = JSON.parse(localStorage.getItem(STORE_SIZE) || "null");
+    if (s && Number(s.w) > 0 && Number(s.h) > 0) {
+      return clampGeom({
+        w: s.w, h: s.h,
+        left: Number.isFinite(Number(s.left)) ? s.left : d.left,
+        top: Number.isFinite(Number(s.top)) ? s.top : d.top,
+      });
+    }
+  } catch (e) { /* 存的坏了就当没存过 */ }
+  return clampGeom(d);
+}
+
+function applyGeom() {
+  if (!wrapEl || !geom) return;
+  wrapEl.style.width = geom.w + "px";
+  wrapEl.style.height = geom.h + "px";
+  wrapEl.style.left = geom.left + "px";
+  wrapEl.style.top = geom.top + "px";
+}
+
+function saveGeom() {
+  try { localStorage.setItem(STORE_SIZE, JSON.stringify(geom)); } catch (e) {}
+}
+
+/* ───────────── 八向拖拽改大小 ───────────── */
+
+const DIRS = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
+
+function startResize(dir, ev) {
+  if (ev.button !== 0 || !geom) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+
+  const start = { x: ev.clientX, y: ev.clientY, ...geom };
+  // 关键：不让 iframe 抢走 mousemove
+  if (frame) frame.style.pointerEvents = "none";
+  const prevSelect = document.body.style.userSelect;
+  document.body.style.userSelect = "none";
+  document.body.style.cursor = getComputedStyle(ev.currentTarget).cursor;
+
+  const onMove = (e) => {
+    const dx = e.clientX - start.x;
+    const dy = e.clientY - start.y;
+    let { w, h, left, top } = start;
+
+    if (dir.includes("e")) w = start.w + dx;
+    if (dir.includes("w")) { w = start.w - dx; left = start.left + dx; }
+    if (dir.includes("s")) h = start.h + dy;
+    if (dir.includes("n")) { h = start.h - dy; top = start.top + dy; }
+
+    // 撞到最小尺寸时把对边钉住，别让窗口整体跟着漂
+    if (dir.includes("w") && w < MIN_W) { left = start.left + (start.w - MIN_W); w = MIN_W; }
+    if (dir.includes("n") && h < MIN_H) { top = start.top + (start.h - MIN_H); h = MIN_H; }
+
+    geom = clampGeom({ w, h, left, top });
+    applyGeom();
+  };
+
+  const onUp = () => {
+    document.removeEventListener("mousemove", onMove);
+    document.removeEventListener("mouseup", onUp);
+    if (frame) frame.style.pointerEvents = "";
+    document.body.style.userSelect = prevSelect;
+    document.body.style.cursor = "";
+    saveGeom();
+  };
+
+  document.addEventListener("mousemove", onMove);
+  document.addEventListener("mouseup", onUp);
+}
+
+function injectStyle() {
+  if (document.getElementById("drama3-win-style")) return;
+  const st = document.createElement("style");
+  st.id = "drama3-win-style";
+  st.textContent = `
+#drama3-wrap{position:absolute;background:#15181d;border:1px solid rgba(150,170,200,.30);
+  border-radius:12px;box-shadow:0 28px 90px rgba(0,0,0,.45);
+  display:flex;flex-direction:column;box-sizing:border-box}
+#drama3-wrap iframe{flex:1;width:100%;border:0;border-radius:11px;background:#151a21;display:block}
+#drama3-wrap .dz{position:absolute;z-index:5;user-select:none;-webkit-user-select:none}
+#drama3-wrap .dz-n{left:14px;right:14px;top:-4px;height:9px;cursor:ns-resize}
+#drama3-wrap .dz-s{left:14px;right:14px;bottom:-4px;height:9px;cursor:ns-resize}
+#drama3-wrap .dz-w{top:14px;bottom:14px;left:-4px;width:9px;cursor:ew-resize}
+#drama3-wrap .dz-e{top:14px;bottom:14px;right:-4px;width:9px;cursor:ew-resize}
+#drama3-wrap .dz-nw{left:-4px;top:-4px;width:18px;height:18px;cursor:nwse-resize}
+#drama3-wrap .dz-ne{right:-4px;top:-4px;width:18px;height:18px;cursor:nesw-resize}
+#drama3-wrap .dz-sw{left:-4px;bottom:-4px;width:18px;height:18px;cursor:nesw-resize}
+#drama3-wrap .dz-se{right:-4px;bottom:-4px;width:18px;height:18px;cursor:nwse-resize}
+#drama3-wrap .grip{position:absolute;right:1px;bottom:1px;width:18px;height:18px;z-index:6;
+  pointer-events:none;border-bottom-right-radius:11px;border:1px solid rgba(255,255,255,.16);
+  background:rgba(110,126,150,.55) url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='18' height='18'><g stroke='%23ffffff' stroke-opacity='.92' stroke-width='1.3' stroke-linecap='round' fill='none'><path d='M6 15L15 6M11 15L15 11'/></g></svg>") no-repeat center/contain;
+  opacity:.62;transition:opacity .15s}
+#drama3-wrap:hover .grip{opacity:1}`;
+  document.head.appendChild(st);
+}
+
 function buildOverlay() {
+  injectStyle();
+
   overlay = document.createElement("div");
   overlay.id = "drama3-overlay";
   overlay.style.cssText = [
     "position:fixed", "inset:0", "z-index:2147483000",
     "background:rgba(22,26,33,.42)",
     "backdrop-filter:blur(6px)",
-    "display:none", "align-items:center", "justify-content:center",
+    "display:none",
   ].join(";");
 
-  const wrap = document.createElement("div");
-  wrap.style.cssText = [
-    "position:relative", "width:min(1520px,96vw)", "height:min(940px,94vh)",
-    "background:#f4f5f7", "border:1px solid #dfe3e9", "border-radius:12px",
-    "box-shadow:0 28px 90px rgba(16,24,40,.28)", "overflow:hidden",
-    "display:flex", "flex-direction:column",
-  ].join(";");
+  wrapEl = document.createElement("div");
+  wrapEl.id = "drama3-wrap";
 
   frame = document.createElement("iframe");
-  frame.style.cssText = "flex:1;width:100%;border:0;background:#f4f5f7;display:block";
   frame.setAttribute("allow", "clipboard-write");
 
   // 加载完成后补发一次切换（面板刚开、iframe 还没就绪时消息会丢）
@@ -57,8 +187,21 @@ function buildOverlay() {
     postToFrame({ type: "drama3-set-project", project: p });
   });
 
-  wrap.appendChild(frame);
-  overlay.appendChild(wrap);
+  wrapEl.appendChild(frame);
+
+  // 八条边/角都是热区，最右下角再画一个小抓手提示能拖
+  DIRS.forEach((dir) => {
+    const h = document.createElement("div");
+    h.className = "dz dz-" + dir;
+    h.title = "拖动改变窗口大小";
+    h.addEventListener("mousedown", (ev) => startResize(dir, ev));
+    wrapEl.appendChild(h);
+  });
+  const grip = document.createElement("div");
+  grip.className = "grip";
+  wrapEl.appendChild(grip);
+
+  overlay.appendChild(wrapEl);
 
   // 点遮罩空白处关闭；点面板内部不关
   overlay.addEventListener("mousedown", (ev) => {
@@ -95,7 +238,9 @@ function openPanel(project) {
       frame.contentWindow.postMessage({ type: "drama3-refresh" }, "*");
     } catch (e) { /* 跨域不会发生，忽略 */ }
   }
-  overlay.style.display = "flex";
+  overlay.style.display = "block";
+  geom = loadGeom();   // 每次打开按视口重新夹一遍（浏览器窗口可能变了）
+  applyGeom();
   if (btnEl) btnEl.classList.add("drama3-on");
 }
 
@@ -208,6 +353,13 @@ app.registerExtension({
         ev.preventDefault();
         togglePanel();
       }
+    });
+
+    // 浏览器窗口变小了，把浮窗拉回视口内
+    window.addEventListener("resize", () => {
+      if (!panelIsOpen() || !geom) return;
+      geom = clampGeom(geom);
+      applyGeom();
     });
   },
 });

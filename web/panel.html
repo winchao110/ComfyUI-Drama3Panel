@@ -62,20 +62,27 @@
   #logo .dot{width:22px;height:22px;border-radius:6px;background:var(--acc);color:#fff;
     display:flex;align-items:center;justify-content:center;font-size:12px}
   #pathTip{font-size:11.5px;color:var(--tx3);max-width:300px;overflow:hidden;text-overflow:ellipsis;
-    white-space:nowrap;cursor:default;padding-left:2px}
-  #projSel{background:var(--panel);color:var(--tx);border:1px solid var(--line2);border-radius:7px;
-    height:30px;padding:0 9px;font-size:12.5px;min-width:200px;outline:none;cursor:pointer}
-  #projSel:focus{border-color:var(--acc);box-shadow:0 0 0 3px rgba(59,109,240,.1)}
+    white-space:nowrap;cursor:default;padding-left:2px;flex:0 1 auto;min-width:0}
+  #projSel,#postSel{background:var(--panel);color:var(--tx);border:1px solid var(--line2);border-radius:7px;
+    height:30px;padding:0 9px;font-size:12.5px;min-width:180px;outline:none;cursor:pointer}
+  #postSel{min-width:138px;margin-left:8px}
+  #projSel:focus,#postSel:focus{border-color:var(--acc);box-shadow:0 0 0 3px rgba(59,109,240,.1)}
   #top .sp{flex:1}
   .btn{height:30px;padding:0 12px;border-radius:7px;border:1px solid var(--line2);background:var(--panel);
-    color:var(--tx);font-size:12.5px;cursor:pointer;transition:.14s;font-family:inherit}
+    color:var(--tx);font-size:12.5px;cursor:pointer;transition:.14s;font-family:inherit;white-space:nowrap;flex:0 0 auto}
   .btn:hover{background:var(--hover);border-color:var(--bdhover)}
   .btn.pri{background:var(--acc);border-color:var(--acc);color:#fff}
   .btn.pri:hover{background:#2f60e0}
+  #saveSettingsBtn.dirty{background:#d98a1f;border-color:#d98a1f;color:#fff;box-shadow:0 0 0 3px rgba(217,138,31,.18)}
+  #saveSettingsBtn:disabled{opacity:.6;cursor:default}
   .btn.ghost{background:transparent;border-color:transparent;color:var(--tx2)}
   .btn.ghost:hover{background:var(--hover3);color:var(--tx)}
   #saveTip{font-size:11.5px;color:var(--ok);min-width:70px;text-align:right}
   #closeBtn{width:30px;padding:0;font-size:15px;line-height:1;color:var(--tx2)}
+  /* 浮窗能拖宽窄了：窗口变小时先收路径、再收保存提示，保证「刷新/✕」不折行 */
+  @media (max-width:1050px){ #pathTip{max-width:170px} }
+  @media (max-width:900px){ #pathTip{display:none} #projSel{min-width:140px} #postSel{min-width:118px;margin-left:4px} }
+  @media (max-width:800px){ #saveTip{display:none} }
 
   /* ---------------- 主体 ---------------- */
   #main{flex:1;display:flex;min-height:0}
@@ -101,6 +108,8 @@
   @keyframes fade{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
 
   .card{background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:15px 16px;box-shadow:var(--sh)}
+  /* 设置页里两张卡片上下叠着，给点间距 */
+  .page .card + .card{margin-top:12px}
   .card h3{margin:0 0 13px;font-size:13.5px;color:var(--tx);font-weight:600;display:flex;align-items:center;gap:7px}
   .card h3 .no{color:var(--acc);font-weight:700}
 
@@ -254,15 +263,27 @@
   .vpanel-hd b{font-size:12.5px;font-weight:600;color:var(--tx);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .vpanel-hd .meta{font-size:11.5px;color:var(--tx2);flex:0 0 auto}
   .vpanel-hd .right{margin-left:auto;font-size:11.5px;color:var(--tx3);flex:0 0 auto}
-  .vbigbox{height:clamp(240px,46vh,520px);background:#0f1115;display:flex;align-items:center;
+  .vbigbox{height:clamp(320px,58vh,680px);background:#0f1115;display:flex;align-items:center;
     justify-content:center;flex-direction:column;gap:6px}
   .vbigbox video{width:100%;height:100%;object-fit:contain;display:block;background:#0f1115}
   .vbigbox.none{background:var(--thumb);color:var(--tx3);font-size:12.5px}
   .vbigbox .sub{font-size:10.5px;color:#9aa1ac}
   .vbigbox.none .sub{color:var(--tx3)}
+  /* 两段式：视频框左右分屏，左一采 / 右二采 */
+  .vpair{display:flex;gap:10px}
+  .vpair .vhalf{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px}
+  .vpair .vhalf .vbigbox{height:clamp(260px,44vh,520px)}
+  .vhalf-hd{height:26px;display:flex;align-items:center;gap:8px;padding:0 9px;font-size:11.5px;
+    background:var(--thumb);border:1px solid var(--line);border-radius:6px;color:var(--tx2)}
+  .vhalf-hd b{color:var(--tx);font-weight:600}
+  .vhalf-hd .tag{font-size:10px;padding:1px 6px;border-radius:4px;background:#2a3242;color:#cbd5e6}
+  .vhalf-hd .tag.s2{background:#2f3d2c;color:#cfe6c2}
+  .vhalf-hd .right{margin-left:auto;font-size:10.5px;color:var(--tx3)}
+  .vres{height:18px;line-height:18px;padding:0 9px;font-size:10.5px;color:var(--tx3);
+    font-family:ui-monospace,monospace}
   .vpt{width:100%;display:block;border:0;outline:none;resize:vertical;background:var(--panel);
     color:var(--bodytx2);font:12.8px/1.9 "Microsoft YaHei",sans-serif;padding:13px 15px;
-    min-height:240px;max-height:60vh}
+    min-height:340px;max-height:72vh}
   .vpt:focus{background:var(--focusbg)}
   .vpt::placeholder{color:var(--tx3)}
 
@@ -285,6 +306,154 @@
   .tst.bad{border-color:var(--bad-line);color:var(--bad);background:var(--bad-soft2)}
   @keyframes tin{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 
+  /* ==================================================================
+     金属质感皮肤：浅色=磨砂铝 + 黄铜，深色=枪灰拉丝 + 香槟金
+     只改颜色/渐变/阴影/描边，所有尺寸间距保持原样
+     ================================================================== */
+  :root{
+    --canvas-g:linear-gradient(168deg,#f9fbfd 0%,#eaeff5 48%,#dce3eb 100%);
+    --panel-g:linear-gradient(180deg,#ffffff 0%,#f5f8fb 58%,#ecf1f6 100%);
+    --top-g:linear-gradient(180deg,#ffffff 0%,#eef2f7 60%,#e0e7ef 100%);
+    --nav-g:linear-gradient(180deg,#fafcfe 0%,#f0f4f9 58%,#e5ebf1 100%);
+    --btn-g:linear-gradient(180deg,#ffffff 0%,#f1f5f9 55%,#e5eaf1 100%);
+    --btn-g-h:linear-gradient(180deg,#ffffff 0%,#f8fbfd 55%,#eceff4 100%);
+    --sunk-g:linear-gradient(180deg,#e7ecf2 0%,#f3f6fa 52%,#fbfdff 100%);
+    --gold-g:linear-gradient(180deg,#fae6b4 0%,#eec973 46%,#cda23f 100%);
+    --gold-tx:#3b2b07; --gold-bd:#bd923a;
+    --metal-hi:rgba(255,255,255,.95); --metal-hi2:rgba(255,255,255,.68);
+    --metal-lo:rgba(23,32,45,.07); --metal-lo2:rgba(23,32,45,.10);
+    --metal-lo3:rgba(23,32,45,.16);
+    --brushed:rgba(255,255,255,.55); --bev-sh:rgba(23,32,45,.10);
+    --sheen:rgba(255,255,255,.62);
+    /* 浅色用黄铜当强调色，配磨砂铝底 */
+    --acc:#8f6410; --acc-soft:#fbf2de; --acc-line:#e3c99a;
+  }
+  html[data-theme="dark"]{
+    --canvas-g:linear-gradient(172deg,#171c22 0%,#11151a 55%,#0b0e12 100%);
+    --panel-g:linear-gradient(180deg,#262c35 0%,#1b2028 56%,#151a20 100%);
+    --top-g:linear-gradient(180deg,#2e353f 0%,#232932 56%,#191e25 100%);
+    --nav-g:linear-gradient(180deg,#232930 0%,#1a1f26 60%,#141920 100%);
+    --btn-g:linear-gradient(180deg,#343c47 0%,#252c35 55%,#1c2229 100%);
+    --btn-g-h:linear-gradient(180deg,#404956 0%,#2c333d 55%,#222831 100%);
+    --sunk-g:linear-gradient(180deg,#0e1217 0%,#151a20 55%,#1a2027 100%);
+    --gold-g:linear-gradient(180deg,#f4da98 0%,#d6ab51 50%,#a67f2b 100%);
+    --gold-tx:#2c1f06; --gold-bd:#8d6a21;
+    --metal-hi:rgba(255,255,255,.11); --metal-hi2:rgba(255,255,255,.07);
+    --metal-lo:rgba(0,0,0,.42); --metal-lo2:rgba(0,0,0,.55);
+    --metal-lo3:rgba(0,0,0,.55);
+    --brushed:rgba(255,255,255,.035); --bev-sh:rgba(0,0,0,.5);
+    --sheen:rgba(255,255,255,.07);
+    --acc:#e2b463; --acc-soft:rgba(226,180,99,.15); --acc-line:rgba(226,180,99,.40);
+  }
+
+  /* 画布：金属底 + 顶部柔光 + 细拉丝 */
+  html{background:var(--canvas-g)}
+  body{background:var(--canvas-g);background-image:
+    radial-gradient(120% 62% at 50% -14%,var(--metal-hi2) 0%,transparent 60%)}
+
+  /* 顶栏：拉丝金属条，上沿高光、下沿投影 */
+  #top{background:var(--top-g);background-image:
+    linear-gradient(180deg,var(--metal-hi) 0%,transparent 46%),
+    repeating-linear-gradient(90deg,var(--brushed) 0 1px,transparent 1px 3px);
+    border-bottom:1px solid var(--line);
+    box-shadow:0 1px 0 var(--metal-hi2),0 4px 14px var(--metal-lo)}
+  #logo{text-shadow:0 1px 0 var(--metal-hi2)}
+  #logo .dot{background:var(--gold-g);color:var(--gold-tx);border:1px solid var(--gold-bd);
+    text-shadow:0 1px 0 rgba(255,255,255,.55);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.8),inset 0 -2px 5px rgba(0,0,0,.22),0 2px 6px var(--metal-lo2)}
+
+  /* 下拉、输入框：凹槽（内阴影 + 外高光）*/
+  #projSel,#postSel{background:var(--sunk-g);border:1px solid var(--line2);
+    box-shadow:inset 0 1px 3px var(--metal-lo3),0 1px 0 var(--metal-hi2);transition:.14s}
+  #projSel:hover,#postSel:hover{border-color:var(--bdhover)}
+  #projSel:focus,#postSel:focus{border-color:var(--acc);
+    box-shadow:inset 0 1px 3px var(--metal-lo3),0 0 0 3px var(--acc-soft)}
+  .inp{background:var(--sunk-g);border:1px solid var(--line2);
+    box-shadow:inset 0 1px 3px var(--metal-lo3),0 1px 0 var(--metal-hi2);transition:.14s}
+  .inp:hover{border-color:var(--bdhover3)}
+  .inp:focus{border-color:var(--acc);
+    box-shadow:inset 0 1px 3px var(--metal-lo3),0 0 0 3px var(--acc-soft)}
+  .vpt{background:var(--sunk-g);box-shadow:inset 0 1px 4px var(--metal-lo3)}
+  .vpt:focus{background:var(--sunk-g);
+    box-shadow:inset 0 1px 4px var(--metal-lo3),0 0 0 2px var(--acc-soft)}
+  .pt:focus,.ep textarea:focus{box-shadow:inset 0 0 0 1px var(--acc-line),inset 0 2px 6px var(--metal-lo)}
+
+  /* 按钮：立体斜面，按下去有压感 */
+  .btn{background:var(--btn-g);border:1px solid var(--line2);
+    text-shadow:0 1px 0 var(--metal-hi2);
+    box-shadow:inset 0 1px 0 var(--metal-hi2),0 1px 2px var(--bev-sh),0 2px 8px var(--metal-lo);
+    transition:.13s}
+  .btn:hover{background:var(--btn-g-h);border-color:var(--bdhover);
+    box-shadow:inset 0 1px 0 var(--metal-hi),0 2px 4px var(--bev-sh),0 4px 12px var(--metal-lo)}
+  .btn:active{transform:translateY(1px);
+    box-shadow:inset 0 2px 5px var(--metal-lo3),0 1px 1px var(--metal-lo)}
+  .btn.pri{background:var(--gold-g);border-color:var(--gold-bd);color:var(--gold-tx);font-weight:600;
+    text-shadow:0 1px 0 rgba(255,255,255,.45);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.75),inset 0 -2px 4px rgba(120,80,10,.28),0 2px 8px var(--metal-lo2)}
+  .btn.pri:hover{background:var(--gold-g);filter:brightness(1.05)}
+  .btn.ghost{background:transparent;border-color:transparent;box-shadow:none;text-shadow:none}
+  .btn.ghost:hover{background:var(--hover3);border-color:transparent;
+    box-shadow:inset 0 1px 0 var(--metal-hi2)}
+  #themeBtn{background:var(--btn-g);border:1px solid var(--line2);
+    box-shadow:inset 0 1px 0 var(--metal-hi2),0 1px 3px var(--bev-sh)}
+  #themeBtn:hover{background:var(--btn-g-h);border-color:var(--acc-line);color:var(--acc)}
+
+  /* 左侧导航：跟顶栏同材质的竖板 */
+  #nav{background:var(--nav-g);border-right:1px solid var(--line);
+    box-shadow:inset -1px 0 0 var(--metal-hi2),3px 0 10px var(--metal-lo)}
+  .nav-item{border:1px solid transparent;transition:.13s}
+  .nav-item:hover{background:var(--hover2);border-color:var(--line);
+    box-shadow:inset 0 1px 0 var(--metal-hi2)}
+  .nav-item.on{background:linear-gradient(180deg,var(--acc-soft),transparent 150%);
+    border-color:var(--acc-line);color:var(--acc);
+    box-shadow:inset 0 1px 0 var(--metal-hi2),0 1px 3px var(--metal-lo)}
+
+  /* 卡片 / 面板：整块金属，上沿一道高光，底下带投影 */
+  .card,.vpanel,.vside,.acard,.ep{background:var(--panel-g);border:1px solid var(--line);
+    background-image:radial-gradient(130% 62% at 50% -8%,var(--sheen) 0%,transparent 58%),var(--panel-g);
+    box-shadow:inset 0 1px 0 var(--metal-hi),0 1px 2px var(--metal-lo),0 10px 22px var(--metal-lo)}
+  .card h3,.vpanel-hd b,.vside-hd b{text-shadow:0 1px 0 var(--metal-hi2)}
+  .ep-hd,.vpanel-hd,.vside-hd{background:var(--top-g);
+    box-shadow:inset 0 1px 0 var(--metal-hi),0 1px 0 var(--line)}
+  .vgrp-hd{background:var(--btn-g);border:1px solid var(--line);
+    box-shadow:inset 0 1px 0 var(--metal-hi2)}
+  .vgrp-hd:hover{background:var(--btn-g-h)}
+  .vitem.on{box-shadow:inset 2px 0 0 var(--acc),inset 0 1px 0 var(--metal-hi2)}
+  .imgops,.pbar{background:linear-gradient(180deg,var(--panel2),var(--panel))}
+  .pbar .mod{background:var(--btn-g);border:1px solid var(--line2);
+    box-shadow:inset 0 1px 0 var(--metal-hi2),0 1px 2px var(--bev-sh)}
+  .pbar .mod.dirty{background:var(--gold-g);border-color:var(--gold-bd);color:var(--gold-tx);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.7),0 1px 3px var(--metal-lo2)}
+
+  /* 连体开关（中文/英文）：底座凹、选中凸 */
+  .seg{background:var(--sunk-g);box-shadow:inset 0 1px 3px var(--metal-lo3),0 1px 0 var(--metal-hi2)}
+  .seg label.on{background:var(--gold-g);color:var(--gold-tx);font-weight:600;
+    text-shadow:0 1px 0 rgba(255,255,255,.45);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.7),0 1px 2px var(--metal-lo2)}
+
+  /* 复选框外壳：小金属胶囊 */
+  .chk{background:var(--btn-g);
+    box-shadow:inset 0 1px 0 var(--metal-hi2),0 1px 2px var(--bev-sh)}
+  .chk:hover{background:var(--btn-g-h);border-color:var(--acc-line)}
+  .chk:has(input:checked){border-color:var(--acc-line);
+    background:linear-gradient(180deg,var(--acc-soft),transparent 160%);
+    box-shadow:inset 0 1px 0 var(--metal-hi2)}
+
+  /* 筛选胶囊 / 资产卡 / 缩略图 */
+  .chip.on{background:linear-gradient(180deg,var(--acc-soft),transparent 160%);
+    border-color:var(--acc-line);box-shadow:inset 0 1px 0 var(--metal-hi2)}
+  .thumb{background:linear-gradient(180deg,var(--thumb),var(--panel2));
+    box-shadow:inset 0 0 0 1px var(--metal-hi2)}
+  .tag{background:var(--panel-g);
+    box-shadow:inset 0 1px 0 var(--metal-hi2),0 1px 2px var(--metal-lo)}
+
+  /* 滚动条、浮层、提示条 */
+  ::-webkit-scrollbar-thumb{background:linear-gradient(180deg,var(--scroll2),var(--scroll));
+    border:2px solid var(--bg);box-shadow:inset 0 1px 0 var(--metal-hi2)}
+  .tst{background:var(--panel-g);
+    box-shadow:inset 0 1px 0 var(--metal-hi),var(--shadow-toast)}
+  #lb{background:radial-gradient(120% 80% at 50% 18%,rgba(30,38,50,.72),rgba(10,13,18,.93))}
+
   @media (max-width:1180px){
     .agrid{grid-template-columns:repeat(3,minmax(0,1fr))}
     .grid4{grid-template-columns:repeat(2,1fr)}
@@ -304,6 +473,7 @@
   <div id="top">
     <div id="logo"><span class="dot">🎬</span>短剧</div>
     <select id="projSel" title="切换短剧项目"></select>
+    <select id="postSel" title="切换这一部剧的第几部分（Post1 / Post2 …）"></select>
     <span id="pathTip"></span>
     <div class="sp"></div>
     <span id="saveTip"></span>
@@ -316,14 +486,40 @@
       <div class="nav-item on" data-page="script"><span class="ico">📖</span>剧本</div>
       <div class="nav-item" data-page="asset"><span class="ico">🖼</span>资产</div>
       <div class="nav-item" data-page="video"><span class="ico">🎞</span>视频</div>
+      <div class="nav-item" data-page="settings"><span class="ico">⚙</span>设置</div>
       <div class="tip"><button id="themeBtn" type="button" title="切换深色主题">🌙</button></div>
     </div>
 
     <div id="stage">
       <!-- 剧本页 -->
       <div class="page on" id="page-script">
+        <div class="eps-tip">做长剧情分批做：项目名字一样就进同一部剧，每部分一个 <b>Post</b>（顶部「部分」下拉切换）。剧本 / board / 提示词 / 工作流 各存各的文件（<b>Post1剧本.txt</b>、<b>Post2board.json</b>…），做第二部分绝不覆盖第一部分；<b>资产图</b> 和 <b>视频</b> 全剧共用。</div>
+        <div class="eps" id="eps"></div>
+      </div>
+
+      <!-- 资产页 -->
+      <div class="page" id="page-asset">
+        <div class="filterbar" id="assetFilter"></div>
+        <div class="agrid" id="assetGrid"></div>
+      </div>
+
+      <!-- 视频页 -->
+      <div class="page" id="page-video">
+        <div class="vwrap">
+          <aside class="vside" id="videoSide">
+            <div class="vside-hd">
+              <b>分段</b><span class="cnt" id="vSideCount"></span>
+            </div>
+            <div class="vside-body" id="videoSideBody"></div>
+          </aside>
+          <section class="vmain" id="videoMain"></section>
+        </div>
+      </div>
+      <!-- 设置页：本剧设定 + 二采设置 -->
+      <div class="page" id="page-settings">
+        <div class="eps-tip" id="allTip" style="display:none">当前是<b>「全部」</b>：这里改的设定会同步写进这部剧的<b>每一部分</b>（Post1 / Post2 …）。只想改某一部分，请在顶部「部分」下拉切到那一份。</div>
         <div class="card">
-          <h3><span class="no">1.</span>本剧设定</h3>
+          <h3><span class="no">1.</span>本剧设定<button class="btn pri" id="saveSettingsBtn" type="button" title="把上面的设定保存到本部分 board.json 并记为新项目默认值" style="margin-left:auto">保存设置</button></h3>
           <div class="field">
             <label>风格</label>
             <input class="inp" id="styleInp" placeholder="真人实拍电影质感，现代都市写实，柯达 Vision3 250D 日光胶片色调，冷调写实，颗粒细腻">
@@ -356,37 +552,49 @@
             <div class="field"><label>视频生成蓝图名称</label>
               <input class="inp" id="videoBlueprint" list="bpList" placeholder="MinimaxH3参考生视频默认"></div>
           </div>
-          <div class="hint">改完自动保存到 board.json，技能下次建图会照这里走（含提示词用中文还是英文、用哪份蓝图建图）；这套设定同时记成下次新项目的默认值。</div>
+          <div class="hint">改完请点右上<b>「保存设置」</b>按钮：存到<b>本部分</b>的 board（Post1board.json / Post2board.json…），技能下次建图会照这里走（含提示词用中文还是英文、用哪份蓝图建图、两个自动开关）；这套设定同时记成下次新项目的默认值。<b>不点保存不生效。</b></div>
           <div class="autorow">
             <span class="lbl">自动</span>
             <label class="chk"><input type="checkbox" id="autoAsset"><span>自动生成资产</span></label>
             <label class="chk"><input type="checkbox" id="autoVideo"><span>自动生成视频</span></label>
             <span class="tip2">不勾 = 技能建好工作流就停下，等你看过提示词再说继续</span>
           </div>
-          <datalist id="ratioList"></datalist>
-          <datalist id="mpList"></datalist>
-          <datalist id="bpList"></datalist>
         </div>
-        <div class="eps-tip">做长剧情不用一次做完，可以分批做，只要项目名字一样，就会自动放到同一个短剧项目里面，资产共用。</div>
-        <div class="eps" id="eps"></div>
-      </div>
-
-      <!-- 资产页 -->
-      <div class="page" id="page-asset">
-        <div class="filterbar" id="assetFilter"></div>
-        <div class="agrid" id="assetGrid"></div>
-      </div>
-
-      <!-- 视频页 -->
-      <div class="page" id="page-video">
-        <div class="vwrap">
-          <aside class="vside" id="videoSide">
-            <div class="vside-hd">
-              <b>分段</b><span class="cnt" id="vSideCount"></span>
+        <div class="card">
+          <h3><span class="no">2.</span>二采设置</h3>
+          <div class="autorow" style="margin-top:0;padding-top:0;border-top:0">
+            <label class="chk"><input type="checkbox" id="useSecond"><span>使用二采</span></label>
+            <span class="tip2">勾了走两段式：先把全部段落一采（只存 latent），再批量二采放大出片</span>
+          </div>
+          <div id="secondBody">
+            <div class="grid2">
+              <div class="field"><label>一采蓝图名称</label>
+                <input class="inp" id="bpFirst" list="bpList" placeholder="MinimaxH3star7一采"></div>
+              <div class="field"><label>二采蓝图名称</label>
+                <input class="inp" id="bpSecond" list="bpList" placeholder="MinimaxH3star7二采"></div>
             </div>
-            <div class="vside-body" id="videoSideBody"></div>
-          </aside>
-          <section class="vmain" id="videoMain"></section>
+            <div class="grid4">
+              <div class="field"><label>一采分辨率（MP）</label>
+                <input class="inp" id="mpFirst" type="number" min="0.1" max="4" step="0.05" placeholder="0.4"></div>
+              <div class="field"><label>二采分辨率（MP）</label>
+                <input class="inp" id="mpSecond" type="number" min="0.2" max="8" step="0.05" placeholder="0.8"></div>
+              <div class="field"><label>二采步数</label>
+                <input class="inp" id="stepsSecond" type="number" min="1" max="12" step="1" placeholder="2"></div>
+              <div class="field"><label>精修强度</label>
+                <input class="inp" id="refineStrength" type="number" min="0" max="1" step="0.05" placeholder="0.3"></div>
+            </div>
+            <div class="autorow">
+              <label class="chk"><input type="checkbox" id="autoSecond"><span>自动二采</span></label>
+              <span class="tip2">不勾 = 一采全部跑完先停下，你说继续二采才批量二采</span>
+            </div>
+            <div class="autorow">
+              <span class="lbl">一采缓存</span>
+              <span id="latentStat" class="tip2">本项目 0 段 · 0 MB　|　全部项目 0 段 · 0 MB</span>
+              <button class="btn" id="clearProjLatent" type="button" style="margin-left:auto">清空本项目缓存</button>
+              <button class="btn" id="clearAllLatent" type="button">清空全部缓存</button>
+            </div>
+          </div>
+          <div class="hint">一采 latent 存到 <b>output/剧名/latent/PT01E01.avlatent</b>，二采读同一份路径，读到才接得上；「清空缓存」只删这些 <b>.avlatent</b>，资产图和成片不动。勾了「使用二采」时，上面的「视频分辨率」不参与，按这里的<b>一采 / 二采分辨率</b>跑。</div>
         </div>
       </div>
     </div>
@@ -405,16 +613,25 @@
 
 <div id="toast"></div>
 
+  <!-- 下拉候选：宽高比 / 分辨率 / 蓝图名，由 JS 填 -->
+  <datalist id="ratioList"></datalist>
+  <datalist id="mpList"></datalist>
+  <datalist id="bpList"></datalist>
+
 <script>
 const API = "/drama3/api";
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 
+// 调试开关：设置页手动保存的每一步都输出编号日志；不想看就改成 false
+const DEBUG = true;
 let STATE = { projects: [], current: null, page: "script", filter: "all",
-              lbAsset: null, editing: false,
+              lbAsset: null, editing: false, post: "",
               videoSel: null, foldEps: new Set(), videoSave: null, resumeAt: null };
 let pollTimer = null, lastMtime = 0, saveTimer = null;
+let settingsDirty = false;   // 设置页有没有未保存改动（手动保存用）
 const promptTimers = {};
+function dbg(tag, msg) { if (DEBUG) console.log(`[设置保存] ${tag} ${msg}`); }
 
 function toast(msg, bad) {
   const el = document.createElement("div");
@@ -473,17 +690,34 @@ async function loadProjects(keepCurrent, onlyList) {
   else renderEmpty();
 }
 
-async function loadProject(name, silent) {
-  const r = await fetch(`${API}/project?name=${encodeURIComponent(name)}`).then(r => r.json()).catch(() => null);
+async function loadProject(name, silent, post) {
+  const qs = new URLSearchParams({ name });
+  if (post) qs.set("post", post);
+  const r = await fetch(`${API}/project?${qs}`).then(r => r.json()).catch(() => null);
   if (!r || !r.ok) { toast(r?.error || "读不到项目", true); return; }
   lastMtime = r.mtime || 0;
+  STATE.post = r.post || "all";
   localStorage.setItem("drama3.project", name);
+  localStorage.setItem("drama3.post." + name, STATE.post);
+  fillPosts(r.posts, STATE.post);
   // 正在改提示词时别重绘，否则光标和输入内容会被冲掉
   if (silent && STATE.editing) { STATE.current = r; return; }
   STATE.current = r;
   fillBlueprints(r.blueprints);
   try { parent.postMessage({ type: "drama3-project", project: name }, "*"); } catch (e) {}
   renderAll();
+}
+
+// 顶部「部分」下拉：Post1 / Post2 …（做第几部分就切到哪一份文件，互不覆盖）
+function fillPosts(list, cur) {
+  const sel = $("#postSel");
+  const items = list && list.length ? list : [{ name: "Post1", label: "第一部分" }];
+  // 第一项「全部」：一屏看完整部剧的分段 / 剧本 / 资产，默认就停在这里
+  const all = `<option value="all">全部 · 全剧（${items.length} 部分）</option>`;
+  sel.innerHTML = all + items.map(p =>
+    `<option value="${esc(p.name)}">${esc(p.name)} · ${esc(p.label || "")}</option>`).join("");
+  sel.value = cur || "all";
+  if (!sel.value) sel.value = "all";
 }
 
 function renderEmpty() {
@@ -518,7 +752,23 @@ const DEFAULT_SETTINGS = {
   videoRatio: "9:16 (Portrait Widescreen)", videoMP: "0.8MP",
   assetLang: "zh", videoLang: "zh",
   assetBlueprint: "MossImage生图默认", videoBlueprint: "MinimaxH3参考生视频默认",
+  // 二采（两段式）：一采只存 latent，二采读 latent 放大出片
+  useSecondPass: false, autoSecondPass: false,
+  firstPassBlueprint: "MinimaxH3star7一采", secondPassBlueprint: "MinimaxH3star7二采",
+  firstPassMP: 0.4, secondPassMP: 0.8, secondPassSteps: 2, refineStrength: 0.3,
 };
+const SECOND_IDS = ["bpFirst", "bpSecond", "mpFirst", "mpSecond", "stepsSecond", "refineStrength"];
+// board 里可能是数字、也可能是字符串（老版本/手改），统一转成数字
+function numOr(v, dflt) {
+  const n = Number(v);
+  return (v === "" || v === null || v === undefined || Number.isNaN(n)) ? dflt : n;
+}
+function mbText(bytes) {
+  const b = Number(bytes) || 0;
+  if (b >= 1024 * 1024) return (b / 1024 / 1024).toFixed(b >= 10 * 1024 * 1024 ? 0 : 1) + " MB";
+  if (b > 0) return Math.max(1, Math.round(b / 1024)) + " KB";
+  return "0 MB";
+}
 
 function fillBlueprints(list) {
   const dl = $("#bpList");
@@ -553,6 +803,46 @@ function renderSettings(p) {
   // 自动开关：board.json 里没有就当没勾（默认不勾）
   $("#autoAsset").checked = !!p.auto?.asset;
   $("#autoVideo").checked = !!p.auto?.video;
+
+  // 二采设置
+  $("#useSecond").checked = !!st.useSecondPass;
+  $("#autoSecond").checked = !!st.autoSecondPass;
+  $("#bpFirst").value = st.firstPassBlueprint || DEFAULT_SETTINGS.firstPassBlueprint;
+  $("#bpSecond").value = st.secondPassBlueprint || DEFAULT_SETTINGS.secondPassBlueprint;
+  $("#mpFirst").value = numOr(st.firstPassMP, DEFAULT_SETTINGS.firstPassMP);
+  $("#mpSecond").value = numOr(st.secondPassMP, DEFAULT_SETTINGS.secondPassMP);
+  $("#stepsSecond").value = numOr(st.secondPassSteps, DEFAULT_SETTINGS.secondPassSteps);
+  $("#refineStrength").value = numOr(st.refineStrength, DEFAULT_SETTINGS.refineStrength);
+  // 没勾「使用二采」时整块变淡，一眼看出这次走不走两段式
+  $("#secondBody").style.opacity = st.useSecondPass ? "1" : ".55";
+  const tip = $("#allTip");
+  if (tip) tip.style.display = STATE.post === "all" ? "" : "none";
+  // 载入的是已存盘状态，重置手动保存的未保存标记
+  settingsDirty = false;
+  const saveBtn = $("#saveSettingsBtn");
+  if (saveBtn) { saveBtn.classList.remove("dirty"); saveBtn.disabled = false; saveBtn.textContent = "保存设置"; }
+  dbg("5", "载入设定完成，未保存标记已重置");
+  loadLatentStat();
+}
+
+// 一采 latent 缓存统计：本项目 + 全部项目（只读，不动文件）
+let latentStatOff = false;   // 后端还没这两条路由（改了代码没重启）就停轮询，别在控制台刷 404
+async function loadLatentStat() {
+  if (latentStatOff) return;
+  const name = STATE.current?.name || "";
+  const resp = await fetch(`${API}/latent/stat?project=${encodeURIComponent(name)}`).catch(() => null);
+  if (!resp) return;
+  if (!resp.ok) {
+    latentStatOff = true;
+    const el = $("#latentStat");
+    if (el) el.textContent = "缓存统计要重启 ComfyUI 才可用";
+    return;
+  }
+  const r = await resp.json().catch(() => null);
+  if (!r?.ok) return;
+  $("#latentStat").textContent =
+    `本项目 ${r.project.count} 段 · ${mbText(r.project.bytes)}　|　` +
+    `全部项目 ${r.total.count} 段 · ${mbText(r.total.bytes)}`;
 }
 
 function renderEpisodes(p) {
@@ -562,7 +852,7 @@ function renderEpisodes(p) {
     const d = document.createElement("div");
     d.className = "ep";
     d.innerHTML = `
-      <div class="ep-hd"><b>${esc(ep.label)}剧本</b><span class="file">${esc(ep.file || "board.json")}</span></div>
+      <div class="ep-hd"><b>${esc(ep.label)}剧本</b><span class="file">${esc(ep.file || "")}</span></div>
       <textarea spellcheck="false"></textarea>`;
     const ta = $("textarea", d);
     ta.value = ep.text || "";
@@ -626,7 +916,7 @@ function renderAssets(p) {
     const modBtn = d.querySelector(".mod");
     pta.value = a.prompt || "";
     // 提示词改动 → 按钮变蓝提示没存；点「修改」立刻写 提示词.txt（失焦也会兜底存一次）
-    const saveFn = bindPrompt(pta, "asset", a.id, () => {
+    const saveFn = bindPrompt(pta, "asset", a.id, a.post, () => {
       modBtn.classList.remove("dirty");
       modBtn.textContent = "修改";
     });
@@ -658,7 +948,7 @@ async function removeAsset(a) {
   if (!confirm(warn)) return;
   const r = await fetch(`${API}/asset/delete`, {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name: p.name, id: a.id, fileOnly: 1 }),
+    body: JSON.stringify({ name: p.name, post: a.post || STATE.post, id: a.id, fileOnly: 1 }),
   }).then(r => r.json()).catch(() => null);
   if (r?.ok) {
     STATE.current = r.project;
@@ -705,27 +995,35 @@ function renderVideos(p) {
     return;
   }
 
-  // 按集分组：第一部分 / 第二部分 …
+  // 按「部分 + 集」分组：全部模式下 Post1 / Post2 各是独立一组
+  const allMode = STATE.post === "all";
   const groups = new Map();
   segs.forEach(s => {
     const ep = s.ep || 1;
-    if (!groups.has(ep)) groups.set(ep, []);
-    groups.get(ep).push(s);
+    const k = `${s.post || ""}|${ep}`;   // Post1 的「第一部分」和 Post2 的第一集不能并在一起
+    if (!groups.has(k)) groups.set(k, { ep, label: s.postLabel || "", items: [] });
+    groups.get(k).items.push(s);
   });
-  const eps = Array.from(groups.keys()).sort((a, b) => a - b);
+  const gkeys = Array.from(groups.keys());
 
   // 选中项保持；旧选中没了就回到第一段
-  if (!STATE.videoSel || !segs.some(s => s.id === STATE.videoSel)) STATE.videoSel = segs[0].id;
+  const segKey = s => s.key || s.id;
+  if (!STATE.videoSel || !segs.some(s => segKey(s) === STATE.videoSel)) STATE.videoSel = segKey(segs[0]);
 
   $("#vSideCount").textContent = `${segs.length} 段`;
-  side.innerHTML = eps.map(ep => {
-    const items = groups.get(ep);
+  side.innerHTML = gkeys.map(k => {
+    const g = groups.get(k), items = g.items;
     const done = items.filter(s => vids.has(s.id)).length;
-    const folded = STATE.foldEps.has(ep) ? " fold" : "";
-    return `<div class="vgrp${folded}" data-ep="${ep}">
-      <div class="vgrp-hd"><span class="car">▾</span><b>第${cnNum(ep)}部分</b><i>${done}/${items.length}</i></div>
+    const folded = STATE.foldEps.has(k) ? " fold" : "";
+    // 全部模式：同一部分里只有一组就直接写「第一部分」，多集时再加「· 第X部分」
+    const oneGroup = items.length && gkeys.filter(k2 => k2.startsWith(`${items[0].post || ""}|`)).length === 1;
+    const head = allMode && g.label
+      ? (oneGroup ? g.label : `${g.label} · 第${cnNum(g.ep)}部分`)
+      : `第${cnNum(g.ep)}部分`;
+    return `<div class="vgrp${folded}" data-ep="${esc(k)}">
+      <div class="vgrp-hd"><span class="car">▾</span><b>${esc(head)}</b><i>${done}/${items.length}</i></div>
       <div class="vgrp-body">` + items.map(s => `
-        <div class="vitem${s.id === STATE.videoSel ? " on" : ""}" data-id="${esc(s.id)}">
+        <div class="vitem${segKey(s) === STATE.videoSel ? " on" : ""}" data-id="${esc(segKey(s))}">
           <span class="vid">${esc(s.id)}</span>
           <span class="vt" title="${esc(s.title || "未命名")}">${esc(s.title || "未命名")}</span>
           <span class="vd${vids.has(s.id) ? " ok" : ""}"></span>
@@ -736,28 +1034,50 @@ function renderVideos(p) {
 }
 
 // 右侧：大视频框 + 大提示词框
+// 二采开：视频区左右分屏（左 _一采 / 右 _二采）；二采关：保持原来的单个大框。
 function renderVideoMain() {
   const p = STATE.current;
   const main = $("#videoMain");
   if (!p) { main.innerHTML = ""; return; }
   const segs = p.segments || [];
-  const idx = segs.findIndex(s => s.id === STATE.videoSel);
+  const idx = segs.findIndex(s => (s.key || s.id) === STATE.videoSel);
   if (idx < 0) { main.innerHTML = ""; return; }
   const seg = segs[idx];
-  const v = (p.videos || []).find(x => x.name.replace(/\.[^.]+$/, "") === seg.id);
+  const two = !!(p.settings && p.settings.useSecondPass);
+  const vids = p.videos || [];
+  // 二采名字是 <段id>_一采 / <段id>_二采；单段式就按 <段id>。
+  const findVid = suffix => vids.find(x =>
+    x.name.replace(/\.[^.]+$/, "") === seg.id + (suffix || ""));
 
+  const boxHtml = (label, v, cls, suffix) => {
+    const sub = suffix ? `<span class="sub">视频/${esc(seg.id)}${suffix}.mp4</span>` : "";
+    const head = label
+      ? `<div class="vhalf-hd"><b>${esc(label)}</b><span class="tag${cls === "s2" ? " s2" : ""}">${cls === "s2" ? "二采成片" : "一采预览"}</span></div>`
+      : "";
+    const body = v
+      ? `<div class="vbigbox"><video data-pass="${cls || "single"}" data-seg="${esc(seg.id)}"
+           src="${v.url}&t=${v.mtime || Math.round(p.mtime || Date.now())}"
+           controls preload="metadata" playsinline></video></div>`
+      : `<div class="vbigbox none">这段视频还没生成 ${sub}</div>`;
+    return head + body + `<div class="vres" data-res="${cls || "single"}"></div>`;
+  };
+
+  const videoPart = two
+    ? `<div class="vpair">
+         <div class="vhalf">${boxHtml("一采", findVid("_一采"), "s1", "_一采")}</div>
+         <div class="vhalf">${boxHtml("二采", findVid("_二采"), "s2", "_二采")}</div>
+       </div>`
+    : boxHtml("", findVid(""), "", "");
+
+  const vAny = two ? (findVid("_一采") || findVid("_二采")) : findVid("");
   main.innerHTML = `
     <div class="vpanel">
       <div class="vpanel-hd">
         <b>${esc(seg.id)} · ${esc(seg.title || "未命名")}</b>
         <span class="meta">${seg.sec ? esc(seg.sec) + " 秒" : ""}</span>
-        <span class="right">第 ${idx + 1} / ${segs.length} 段 · ${v ? "已生成" : "视频未生成"}</span>
+        <span class="right">第 ${idx + 1} / ${segs.length} 段 · ${two ? "两段式" : (vAny ? "已生成" : "视频未生成")}</span>
       </div>
-      ${v
-        ? `<div class="vbigbox"><video id="vPlayer" src="${v.url}&t=${v.mtime || Math.round(p.mtime)}"
-             controls preload="metadata" playsinline></video></div>`
-        : `<div class="vbigbox none">这段视频还没生成
-             <span class="sub">视频/${esc(seg.id)}.mp4</span></div>`}
+      ${videoPart}
     </div>
     <div class="vpanel">
       <div class="vpanel-hd"><b>视频提示词</b>
@@ -768,31 +1088,51 @@ function renderVideoMain() {
 
   const ta = $("#vPrompt");
   ta.value = seg.prompt || "";
-  STATE.videoSave = bindPrompt(ta, "segment", seg.id);
+  STATE.videoSave = bindPrompt(ta, "segment", seg.id, seg.post);
 
-  // 重绘时把正在播放的进度还回去，别一刷新就跳回 0
-  const vp = $("#vPlayer");
-  if (vp && STATE.resumeAt && STATE.resumeAt.id === seg.id) {
-    vp.currentTime = STATE.resumeAt.t;
-    if (STATE.resumeAt.play) vp.play().catch(() => {});
+  // 每个播放器各自读自己的元数据，把「宽×高」写在它下方那行
+  $$("#videoMain video").forEach(vp => {
+    const res = $(`#videoMain .vres[data-res="${vp.dataset.pass}"]`);
+    const show = () => {
+      if (!res) return;
+      const w = vp.videoWidth || 0, h = vp.videoHeight || 0;
+      res.textContent = w && h ? `分辨率 ${w}×${h}` : "";
+    };
+    vp.addEventListener("loadedmetadata", show);
+    if (vp.readyState >= 1) show();
+  });
+
+  // 重绘时把正在播放的进度还回去，别一刷新就跳回 0（两段式按 pass 分别记）
+  const resume = STATE.resumeAt && STATE.resumeAt.id === seg.id ? STATE.resumeAt : null;
+  if (resume) {
+    $$("#videoMain video").forEach(vp => {
+      const r = (resume.players || {})[vp.dataset.pass];
+      if (!r) return;
+      try { vp.currentTime = r.t; } catch (e) {}
+      if (r.play) vp.play().catch(() => {});
+    });
     STATE.resumeAt = null;
   }
 }
-
 // 切段前把还没落盘的内容留在内存里，切回来能看见
 function stashVideoPrompt() {
   const ta = $("#vPrompt");
   const p = STATE.current;
   if (!ta || !p) return;
-  const seg = (p.segments || []).find(s => s.id === STATE.videoSel);
+  const seg = (p.segments || []).find(s => (s.key || s.id) === STATE.videoSel);
   if (seg) seg.prompt = ta.value;
   if (ta.dataset.dirty === "1" && STATE.videoSave) STATE.videoSave();
 }
 
 function pickVideo(id) {
   if (!id || id === STATE.videoSel) return;
-  const old = $("#vPlayer");
-  if (old && !old.paused) STATE.resumeAt = { id: STATE.videoSel, t: old.currentTime, play: true };
+  // 两段式有两个播放器（s1/s2），各自记播放进度；单段式仍是 key="single"
+  const players = {};
+  $$("#videoMain video").forEach(vp => {
+    if (vp.paused) return;
+    players[vp.dataset.pass || "single"] = { t: vp.currentTime, play: true };
+  });
+  if (Object.keys(players).length) STATE.resumeAt = { id: STATE.videoSel, players };
   stashVideoPrompt();
   STATE.videoSel = id;
   $$(".vitem", $("#videoSideBody")).forEach(el =>
@@ -813,7 +1153,7 @@ function grow(ta) {
   ta.style.height = Math.min(Math.max(ta.scrollHeight + 2, 42), 200) + "px";
 }
 
-function bindPrompt(ta, kind, id, onSaved) {
+function bindPrompt(ta, kind, id, post, onSaved) {
   const key = `${kind}:${id}`;
   const save = async () => {
     clearTimeout(promptTimers[key]);
@@ -822,7 +1162,7 @@ function bindPrompt(ta, kind, id, onSaved) {
     if (!p) return false;
     const r = await fetch(`${API}/prompt/save`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: p.name, kind, id, text }),
+      body: JSON.stringify({ name: p.name, post: post || STATE.post, kind, id, text }),
     }).then(r => r.json()).catch(() => null);
     if (r?.ok) {
       ta.dataset.dirty = "0";
@@ -859,8 +1199,8 @@ function queueSave(patch) {
 
 async function doSave(patch) {
   const p = STATE.current;
-  if (!p) return;
-  const body = Object.assign({ name: p.name }, patch);
+  if (!p) return false;
+  const body = Object.assign({ name: p.name, post: STATE.post }, patch);
   const r = await fetch(`${API}/update`, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -871,8 +1211,10 @@ async function doSave(patch) {
     STATE.current.mtime = r.project.mtime;
     lastMtime = r.project.mtime;
     flash("已保存");
+    return true;
   } else {
     toast(r?.error || "保存失败", true);
+    return false;
   }
 }
 
@@ -888,6 +1230,14 @@ function collectSettings() {
       videoLang: getSeg("videoLang"),
       assetBlueprint: $("#assetBlueprint").value.trim(),
       videoBlueprint: $("#videoBlueprint").value.trim(),
+      useSecondPass: $("#useSecond").checked,
+      autoSecondPass: $("#autoSecond").checked,
+      firstPassBlueprint: $("#bpFirst").value.trim(),
+      secondPassBlueprint: $("#bpSecond").value.trim(),
+      firstPassMP: numOr($("#mpFirst").value, DEFAULT_SETTINGS.firstPassMP),
+      secondPassMP: numOr($("#mpSecond").value, DEFAULT_SETTINGS.secondPassMP),
+      secondPassSteps: Math.round(numOr($("#stepsSecond").value, DEFAULT_SETTINGS.secondPassSteps)),
+      refineStrength: numOr($("#refineStrength").value, DEFAULT_SETTINGS.refineStrength),
     },
     auto: {
       asset: $("#autoAsset").checked,
@@ -895,6 +1245,37 @@ function collectSettings() {
     },
   };
 }
+
+// ---------------------------------------------------------------- 设置页：手动保存
+function markSettingsDirty() {
+  settingsDirty = true;
+  dbg("1", "检测到改动，标记未保存");
+  const b = $("#saveSettingsBtn");
+  if (b) { b.classList.add("dirty"); b.textContent = "保存设置 ●"; }
+  flash("设置已改动，点「保存设置」生效");
+}
+
+async function saveSettingsNow() {
+  dbg("2", "用户点保存，开始收集设定");
+  if (!STATE.current) { toast("还没有选中的项目", true); dbg("2a", "无项目，中止"); return; }
+  const b = $("#saveSettingsBtn");
+  const patch = collectSettings();
+  dbg("3", `项目=${STATE.current.name} post=${STATE.post || "(全部)"} auto=${JSON.stringify(patch.auto)}`);
+  if (b) { b.disabled = true; b.textContent = "保存中…"; }
+  // 直接调 doSave，它是已验证的写盘路径（board + 全局记忆一起写）
+  const ok = await doSave(patch);
+  if (ok) {
+    settingsDirty = false;
+    if (b) { b.classList.remove("dirty"); b.disabled = false; b.textContent = "保存设置"; }
+    dbg("4", "保存成功，清除未保存标记");
+    toast("设置已保存");
+  } else {
+    if (b) { b.disabled = false; b.textContent = "保存设置 ●"; }
+    dbg("4", "保存失败，保留未保存标记");
+  }
+}
+
+$("#saveSettingsBtn").onclick = () => saveSettingsNow();
 
 // ---------------------------------------------------------------- 交互绑定
 $$("#nav .nav-item").forEach(el => {
@@ -914,7 +1295,8 @@ $("#videoSideBody").onclick = e => {
   const hd = e.target.closest(".vgrp-hd");
   if (hd) {
     const g = hd.parentElement;
-    const ep = Number(g.dataset.ep);
+    // data-ep 现在是「部分|集」的复合键（全部模式下 Post1 和 Post2 各有一组），别再 Number()
+    const ep = g.dataset.ep;
     if (STATE.foldEps.has(ep)) STATE.foldEps.delete(ep); else STATE.foldEps.add(ep);
     g.classList.toggle("fold");
     saveFoldState();
@@ -935,7 +1317,8 @@ function saveFoldState() {
   } catch (e) {}
 })();
 
-$("#projSel").onchange = e => { if (e.target.value) loadProject(e.target.value); };
+$("#projSel").onchange = e => { if (e.target.value) { STATE.post = ""; loadProject(e.target.value); } };
+$("#postSel").onchange = e => { if (e.target.value) loadProject(STATE.current?.name, false, e.target.value); };
 $("#refreshBtn").onclick = () => loadProjects(true);
 $("#closeBtn").onclick = () => { try { parent.postMessage({ type: "drama3-close" }, "*"); } catch (e) {} };
 
@@ -957,43 +1340,61 @@ $("#themeBtn").onclick = () => {
 applyTheme(document.documentElement.dataset.theme === "dark");
 
 ["styleInp", "assetRatio", "assetMP", "videoRatio", "videoMP",
- "assetBlueprint", "videoBlueprint"].forEach(id => {
-  $("#" + id).addEventListener("change", () => queueSave(collectSettings()));
-  $("#" + id).addEventListener("blur", () => queueSave(collectSettings()));
+ "assetBlueprint", "videoBlueprint", ...SECOND_IDS].forEach(id => {
+  $("#" + id).addEventListener("change", markSettingsDirty);
+  $("#" + id).addEventListener("blur", markSettingsDirty);
 });
 
-// 提示词语言：点一下当场存（存进 board.json + 全局记忆，下次新项目还是这套）
+// 提示词语言：切换只改界面 + 标脏，点「保存设置」才写盘
 [["assetLang", "资产"], ["videoLang", "视频"]].forEach(([id, label]) => {
   $$(`#${id} input`).forEach(inp => {
     inp.addEventListener("change", () => {
       const val = getSeg(id);
       setSeg(id, val);
-      queueSave(collectSettings());
-      toast(`已切到${label}提示词：${val === "en" ? "英文" : "中文"}`);
+      markSettingsDirty();
+      toast(`${label}提示词切到${val === "en" ? "英文" : "中文"}，记得点保存设置`);
     });
   });
 });
 
-// 自动开关：勾/取消当场存进 board.json，技能下次跑就读这里
+// 自动开关：勾/取消只标脏，点「保存设置」才写盘（技能下次跑读 board.json）
 ["autoAsset", "autoVideo"].forEach(id => {
   const el = $("#" + id);
   const label = id === "autoAsset" ? "资产" : "视频";
-  el.addEventListener("change", async () => {
+  el.addEventListener("change", () => {
     const on = el.checked;
-    const r = await fetch(`${API}/update`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: STATE.current?.name, auto: collectSettings().auto }),
-    }).then(r => r.json()).catch(() => null);
-    if (r?.ok) {
-      if (STATE.current) STATE.current = r.project;
-      lastMtime = r.project.mtime;
-      toast(`已${on ? "开启" : "关闭"}自动生成${label}`);
-    } else {
-      el.checked = !on;          // 没存上就恢复原状，别让界面骗人
-      toast(r?.error || "自动设置没存上", true);
-    }
+    markSettingsDirty();
+    dbg("auto", `${label}=${on}，已标脏，等用户点保存`);
+    toast(`${label}自动生成已${on ? "勾选" : "取消"}，记得点保存设置`);
   });
 });
+
+// 使用二采 / 自动二采：勾了只标脏（点保存设置才写盘），并让下面那块跟着变亮/变淡
+["useSecond", "autoSecond"].forEach(id => {
+  $("#" + id).addEventListener("change", () => {
+    $("#secondBody").style.opacity = $("#useSecond").checked ? "1" : ".55";
+    markSettingsDirty();
+  });
+});
+
+// 清空一采 latent 缓存（只删 .avlatent，不动资产图 / 成片）
+async function clearLatent(body, tip) {
+  if (!confirm(tip)) return;
+  const r = await fetch(`${API}/latent/clear`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  }).then(x => x.json()).catch(() => null);
+  if (r?.ok) { toast(`已清空 ${r.removed} 个 latent（${mbText(r.bytes)}）`); loadLatentStat(); }
+  else toast(r?.error || "清空失败", true);
+}
+$("#clearProjLatent").onclick = () => {
+  const name = STATE.current?.name;
+  if (!name) return;
+  clearLatent({ project: name },
+    `清空「${name}」的一采 latent 缓存？\n只删 output/${name}/latent/ 下的 .avlatent，资产图和成片不动。`);
+};
+$("#clearAllLatent").onclick = () => clearLatent({ all: true },
+  "清空全部项目的一采 latent 缓存？\n只删各项目 latent/ 下的 .avlatent，资产图和成片不动。");
 
 $("#lbClose").onclick = () => $("#lb").classList.remove("on");
 $("#lb").onclick = e => { if (e.target.id === "lb") $("#lb").classList.remove("on"); };
@@ -1005,6 +1406,7 @@ $("#lbFile").onchange = async e => {
   if (!f || !target || !STATE.current) { e.target.value = ""; return; }
   const fd = new FormData();
   fd.append("name", STATE.current.name);
+  fd.append("post", target.post || STATE.post);
   fd.append("id", target.id);
   fd.append("file", f);
   const r = await fetch(`${API}/asset/replace`, { method: "POST", body: fd })
@@ -1056,8 +1458,10 @@ async function tick() {
   if (names !== oldNames) { await loadProjects(true); return; }
   const cur = (r.projects || []).find(p => p.name === STATE.current?.name);
   if (cur && cur.mtime > (lastMtime || 0) + 0.5) {
-    await loadProject(STATE.current.name, true);
+    await loadProject(STATE.current.name, true, STATE.post);
   }
+  // latent 落盘不改 board 的 mtime，缓存统计靠这里每 2 秒单独跟一次
+  if (STATE.current && $("#latentStat") && !document.hidden) loadLatentStat();
 }
 
 (async function boot() {

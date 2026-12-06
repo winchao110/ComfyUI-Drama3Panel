@@ -3,6 +3,9 @@ __pycache__/
 *.py[cod]
 *.pyo
 
+# 浏览器测试会话日志
+.playwright-cli/
+
 # 编辑器/系统
 .idea/
 .vscode/

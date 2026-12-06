@@ -13,6 +13,7 @@
 
 节点：
     「🎬 短剧面板」执行时会让前端把面板弹出来（所以它既是个节点，也是个入口）。
+    「🎬 AV Latent 保存 / 读取」见 av_latent_io.py：两段式跑法（一采存盘 → 二采读取放大）。
 """
 
 from __future__ import annotations
@@ -51,17 +52,34 @@ DEFAULT_SETTINGS = {
     # 用哪份蓝图建图（ComfyUI user/default/subgraphs 里的名字，不带 .json）
     "assetBlueprint": "MossImage生图默认",
     "videoBlueprint": "MinimaxH3参考生视频默认",
+    # 二采（两段式）：一采每段只存 latent，二采读同一份 latent 放大出片
+    "useSecondPass": False,
+    "autoSecondPass": False,
+    "firstPassBlueprint": "MinimaxH3star7一采",
+    "secondPassBlueprint": "MinimaxH3star7二采",
+    "firstPassMP": 0.4,
+    "secondPassMP": 0.8,
+    "secondPassSteps": 2,
+    "refineStrength": 0.3,
 }
 
 # 全局「上次用的设定」：用户在任何项目里改过设定，就记在这里，
 # 下次新建项目默认按这套填（不是写死的默认值，用户 2026-12-04 明确要求）。
 PREFS_NAME = "_短剧设定.json"
 PREFS_KEYS = ("assetRatio", "assetMP", "videoRatio", "videoMP",
-              "assetLang", "videoLang", "assetBlueprint", "videoBlueprint")
+              "assetLang", "videoLang", "assetBlueprint", "videoBlueprint",
+              "useSecondPass", "autoSecondPass", "firstPassBlueprint", "secondPassBlueprint",
+              "firstPassMP", "secondPassMP", "secondPassSteps", "refineStrength")
 LANG_KEYS = ("assetLang", "videoLang")
 LANG_CHOICES = ("zh", "en")
 # 蓝图名：用户可能连着 .json 一起抄进来，统一去掉扩展名
-BP_KEYS = ("assetBlueprint", "videoBlueprint")
+BP_KEYS = ("assetBlueprint", "videoBlueprint", "firstPassBlueprint", "secondPassBlueprint")
+# 布尔开关 / 数值范围（二采那几项）
+BOOL_KEYS = ("useSecondPass", "autoSecondPass")
+NUM_KEYS = {"firstPassMP": (0.05, 4.0), "secondPassMP": (0.1, 8.0),
+            "secondPassSteps": (1, 12), "refineStrength": (0.0, 1.0)}
+# 一采 latent 缓存目录名（相对 output/<剧名>/）
+LATENT_DIR = "latent"
 
 
 def _prefs_path() -> str:
@@ -69,10 +87,31 @@ def _prefs_path() -> str:
 
 
 def _clean_settings(src: dict) -> dict:
-    """只留认识的键，语言只认 zh / en，蓝图名去掉误抄进来的 .json。"""
+    """只留认识的键：布尔只收真假、数值夹到合理区间、语言只认 zh / en、蓝图名去 .json。"""
     out = {}
     for k, v in (src or {}).items():
-        if k not in PREFS_KEYS or not isinstance(v, str) or not v.strip():
+        if k not in PREFS_KEYS:
+            continue
+        # 布尔开关：前端会给 true/false，手改 board 可能是 1/0/"1"/"true"
+        if k in BOOL_KEYS:
+            if isinstance(v, bool):
+                out[k] = v
+            elif isinstance(v, (int, float)):
+                out[k] = bool(v)
+            elif isinstance(v, str) and v.strip().lower() in ("1", "0", "true", "false", "on", "off"):
+                out[k] = v.strip().lower() in ("1", "true", "on")
+            continue
+        # 数值：分辨率 / 步数 / 精修强度，超范围直接夹住，别把工作流写坏
+        if k in NUM_KEYS:
+            try:
+                num = float(v)
+            except (TypeError, ValueError):
+                continue
+            lo, hi = NUM_KEYS[k]
+            num = max(lo, min(hi, num))
+            out[k] = int(round(num)) if k == "secondPassSteps" else round(num, 4)
+            continue
+        if not isinstance(v, str) or not v.strip():
             continue
         val = v.strip()
         if k in LANG_KEYS and val not in LANG_CHOICES:
@@ -195,8 +234,140 @@ def roots() -> list:
 # --------------------------------------------------------------------------- #
 # 项目读取
 # --------------------------------------------------------------------------- #
+# --------------------------------------------------------------------------- #
+# 项目目录布局：一个项目 = 一部剧；剧里可以有多个「部分」（Post1 / Post2 …）
+#
+#   <剧名>/
+#     剧本/Post1剧本.txt       剧本/Post1board.json
+#     剧本/Post2剧本.txt       剧本/Post2board.json
+#     提示词/Post1提示词.txt    提示词/Post2提示词.txt
+#     工作流/Post1资产.json     工作流/Post1视频.json
+#     资产图/  视频/            ← 全部共用的素材，视频名里已带 PTxxExx 部分号
+#
+# 老项目（根下 board.json / 剧本.txt / 提示词.txt / 工作流/资产.json）照旧能读，
+# 一律当成 Post1 —— 用户 2026-12-06 改结构时定下的兼容策略：先能读，再迁移。
+# --------------------------------------------------------------------------- #
+_SCRIPT_DIR = "剧本"
+_PROMPT_DIR = "提示词"
+_WF_DIR = "工作流"
+_POST_RE = re.compile(r"^post\s*(\d+)$", re.I)
+_POST_BOARD_RE = re.compile(r"^(post\s*\d+)board\.json$", re.I)
+
+SCRIPT_TXT = "剧本.txt"
+PROMPT_TXT = "提示词.txt"
+
+
+def post_name(no) -> str:
+    """部分号 -> 目录里的写法：1 -> Post1。"""
+    return f"Post{max(1, int(no or 1))}"
+
+
+def post_no(name) -> int:
+    """Post2 / post2 / 2 -> 2；认不出 -> 0。"""
+    txt = str(name or "").strip()
+    if txt.isdigit():
+        return int(txt)
+    m = _POST_RE.match(txt)
+    return int(m.group(1)) if m else 0
+
+
+def _post_label(no) -> str:
+    """1 -> 第一部分，2 -> 第二部分（面板剧本页签的标题）。"""
+    n = max(1, int(no or 1))
+    return "第一部分" if n == 1 else f"第{_cn(n)}部分"
+
+
+_ALL_POST_TOKENS = ("all", "全部", "全剧", "*")
+
+
+def _is_all_post(post) -> bool:
+    """post 传 all / 全部 / 全剧 / * -> 整部剧；空串和 0 不算（写接口里空 = 最后一部分）。"""
+    return str(post or "").strip().lower() in _ALL_POST_TOKENS
+
+
+def _read_board_safe(path: str) -> dict:
+    try:
+        data = _read_json(path)
+    except Exception:  # noqa: BLE001
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _first(pdir: str, names) -> str:
+    """按顺序找第一个存在的；都不存在就返回第一个候选路径（写盘时用）。"""
+    for n in names:
+        p = os.path.join(pdir, n)
+        if os.path.isfile(p):
+            return p
+    return os.path.join(pdir, names[0])
+
+
+class PostPaths:
+    """某一个「部分」用到的全部文件路径。老布局自动映射成 Post1。"""
+
+    def __init__(self, pdir: str, post: str = ""):
+        self.pdir = pdir
+        no = post_no(post) or 1
+        self.post = post_name(no)
+        self.no = no
+        sub_board = os.path.join(pdir, _SCRIPT_DIR, f"{self.post}board.json")
+        root_board = os.path.join(pdir, "board.json")
+        # 老布局：根下有 board.json、没有 剧本/PostNboard.json，且是第 1 部分
+        self.legacy = (not os.path.isfile(sub_board)) and os.path.isfile(root_board) and no == 1
+        if self.legacy:
+            self.board = root_board
+            self.script = _first(pdir, ("剧本.txt", "剧本.md"))
+            self.prompt = _first(pdir, ("提示词.txt", "资产提示词.md"))
+            self.wf_asset = _first(pdir, (os.path.join(_WF_DIR, "资产.json"),))
+            self.wf_video = _first(pdir, (os.path.join(_WF_DIR, "视频.json"),))
+        else:
+            self.board = sub_board
+            self.script = os.path.join(pdir, _SCRIPT_DIR, f"{self.post}剧本.txt")
+            self.prompt = os.path.join(pdir, _PROMPT_DIR, f"{self.post}提示词.txt")
+            self.wf_asset = os.path.join(pdir, _WF_DIR, f"{self.post}资产.json")
+            self.wf_video = os.path.join(pdir, _WF_DIR, f"{self.post}视频.json")
+
+    def ensure_dirs(self) -> None:
+        for d in (_SCRIPT_DIR, _PROMPT_DIR, _WF_DIR):
+            os.makedirs(os.path.join(self.pdir, d), exist_ok=True)
+
+    def __repr__(self) -> str:  # 排错用
+        return f"<PostPaths {self.post} board={self.board}>"
+
+
+def list_posts(pdir: str) -> list:
+    """这部剧有哪几个部分（[1, 2, …]）。老项目没 剧本/ 目录算 1 个。"""
+    out = set()
+    d = os.path.join(pdir, _SCRIPT_DIR)
+    if os.path.isdir(d):
+        try:
+            for f in os.listdir(d):
+                m = _POST_BOARD_RE.match(f)
+                if m:
+                    no = post_no(m.group(1))
+                    if no:
+                        out.add(no)
+        except OSError:
+            pass
+    if not out and os.path.isfile(os.path.join(pdir, "board.json")):
+        out.add(1)
+    return sorted(out)
+
+
+def _load_all_boards(pdir: str) -> list:
+    """这部剧所有部分的 board：[(路径, board), …]。资产共用时要一起改。"""
+    out = []
+    for n in (list_posts(pdir) or [1]):
+        bpath = PostPaths(pdir, post_name(n)).board
+        try:
+            out.append((bpath, _read_json(bpath)))
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
 def _is_project(path: str) -> bool:
-    return os.path.isfile(os.path.join(path, "board.json"))
+    return bool(list_posts(path))
 
 
 def _proj_stamp(pdir: str) -> float:
@@ -210,7 +381,12 @@ def _proj_stamp(pdir: str) -> float:
         best = os.path.getmtime(pdir)
     except OSError:
         pass
-    paths = [os.path.join(pdir, f) for f in ("board.json", "提示词.txt", "资产提示词.md")]
+    paths = []
+    # 每个部分的 board / 剧本 / 提示词 / 工作流都要算进来（改的是 Post2 也得刷新）
+    for no in list_posts(pdir) or [1]:
+        pp = PostPaths(pdir, post_name(no))
+        paths += [pp.board, pp.script, pp.prompt, pp.wf_asset, pp.wf_video]
+    paths += [os.path.join(pdir, f) for f in ("board.json", "提示词.txt", "资产提示词.md")]
     paths += [p for _no, p in _episode_files(pdir)]
     for sub in ("资产图", "视频", "音频"):
         d = os.path.join(pdir, sub)
@@ -248,12 +424,17 @@ def list_projects() -> list:
                 continue
             seen.add(real)
             assets, segs, eps, vids = 0, 0, 0, 0
-            try:
-                board = _read_json(os.path.join(p, "board.json"))
-                assets = len(board.get("assets") or [])
-                segs = len(board.get("segments") or [])
-            except Exception:  # noqa: BLE001
-                pass
+            post_list = list_posts(p)
+            asset_names = set()
+            for no in post_list or [1]:
+                try:
+                    board = _read_json(PostPaths(p, post_name(no)).board)
+                except Exception:  # noqa: BLE001
+                    continue
+                for a in (board.get("assets") or []):
+                    asset_names.add(a.get("name") or a.get("id"))
+                segs += len(board.get("segments") or [])
+            assets = len(asset_names)
             eps = len(_episode_files(p))
             vdir = os.path.join(p, "视频")
             if os.path.isdir(vdir):
@@ -266,6 +447,7 @@ def list_projects() -> list:
                 "segments": segs,
                 "episodes": eps,
                 "videos": vids,
+                "posts": len(post_list) or 1,
             })
     items.sort(key=lambda x: x.get("mtime") or 0, reverse=True)
     return items
@@ -288,24 +470,38 @@ def _read_text(path: str) -> str:
     return ""
 
 
-def _prompt_text(project_dir: str) -> str:
-    """提示词全文：优先 提示词.txt（资产 + 视频一份），老项目回退 资产提示词.md。"""
-    for name in ("提示词.txt", "资产提示词.md"):
-        text = _read_text(os.path.join(project_dir, name))
-        if text.strip():
-            return text
+def _prompt_text(path: str) -> str:
+    """提示词全文：一个部分一份（`提示词/Post1提示词.txt`），老项目回退 资产提示词.md。"""
+    text = _read_text(path)
+    if text.strip():
+        return text
+    if os.path.basename(path) == PROMPT_TXT:
+        return _read_text(os.path.join(os.path.dirname(path), "资产提示词.md"))
     return ""
 
 
 def _episode_files(project_dir: str) -> list:
-    """剧本.txt / 剧本_02.txt / 剧本_03.txt … 按序号排，返回 [(no, path)]。
+    """这部剧的剧本文件，按部分号排，返回 [(no, path)]。
 
-    兼容老项目：技能早期写的是 剧本.md，也认。
+    新布局：`剧本/Post1剧本.txt`；老布局：根下 `剧本.txt` / `剧本_02.txt`（技能早期写 .md 也认）。
     """
     out = []
     if not os.path.isdir(project_dir):
         return out
-    for f in os.listdir(project_dir):
+    d = os.path.join(project_dir, _SCRIPT_DIR)
+    if os.path.isdir(d):
+        try:
+            for f in os.listdir(d):
+                m = re.match(r"^(post\s*\d+)剧本\.(txt|md)$", f.lower())
+                if m:
+                    out.append((post_no(m.group(1)), os.path.join(d, f)))
+        except OSError:
+            pass
+    try:
+        root_names = os.listdir(project_dir)
+    except OSError:
+        root_names = []
+    for f in root_names:
         low = f.lower()
         if not low.startswith("剧本") or not low.endswith((".txt", ".md")):
             continue
@@ -407,9 +603,11 @@ def _split_blocks(body: str) -> dict:
     return {k: "\n".join(v["lines"]).strip() for k, v in blocks.items()}
 
 
-def read_prompts(project_dir: str) -> dict:
-    """读 提示词.txt → {"assets": {id: 正文}, "segments": {id: 正文}}。"""
-    text = _read_text(os.path.join(project_dir, "提示词.txt"))
+def read_prompts(path: str) -> dict:
+    """读某一部分的提示词 txt → {"assets": {id: 正文}, "segments": {id: 正文}}。"""
+    text = _read_text(path)
+    if not text.strip() and os.path.basename(path) == PROMPT_TXT:
+        text = _read_text(os.path.join(os.path.dirname(path), "资产提示词.md"))
     assets, segments = {}, {}
     for title, body in _split_sections(text):
         if "资产" in title:
@@ -496,13 +694,14 @@ def _write_text(path: str, text: str) -> bool:
     return True
 
 
-def save_prompt(project_dir: str, kind: str, item_id: str, text: str) -> dict:
-    """把某一条提示词写进 board.json，并把 提示词.txt 整份重写。
+def save_prompt(paths: "PostPaths", kind: str, item_id: str, text: str) -> dict:
+    """把某一条提示词写进这一部分的 board，并把它的提示词 txt 整份重写。
 
-    两边都写的原因：技能建图读的是 board.json，人看的是 提示词.txt；
+    两边都写的原因：技能建图读的是 board，人看的是提示词 txt；
     只写一边就会出现「面板改了、重跑还是旧词」或者「面板看不到刚改的」。
+    只碰当前部分（Post2 改词绝不动 Post1）。
     """
-    bpath = os.path.join(project_dir, "board.json")
+    bpath = paths.board
     board = _read_json(bpath)
     field = "assets" if kind == "asset" else "segments"
     hit = None
@@ -515,29 +714,103 @@ def save_prompt(project_dir: str, kind: str, item_id: str, text: str) -> dict:
     hit["prompt"] = text.strip()
     with open(bpath, "w", encoding="utf-8") as fh:
         json.dump(board, fh, ensure_ascii=False, indent=1)
-    _write_text(os.path.join(project_dir, "提示词.txt"), render_prompt_txt(board))
+    paths.ensure_dirs()
+    _write_text(paths.prompt, render_prompt_txt(board))
     return board
 
 
-def build_project(name: str) -> dict:
+def build_project(name: str, post: str = "") -> dict:
     pdir = find_project(name)
     name = os.path.basename(pdir)
 
-    board = {}
-    try:
-        board = _read_json(os.path.join(pdir, "board.json"))
-    except Exception:  # noqa: BLE001
-        board = {}
+    # 这部剧有哪几个部分。post 传空 / all / 全部 -> 看整部剧（面板默认就是这个）
+    post_list = list_posts(pdir) or [1]
+    want_all = (not str(post or "").strip()) or _is_all_post(post)
+    if want_all:
+        nos = list(post_list)
+    else:
+        no = post_no(post) or post_list[-1]
+        if no not in post_list:
+            no = post_list[-1]
+        nos = [no]
 
+    # 带「设定」的那份用最后一部分当代表：面板显示它的值，
+    # 实际写盘时「全部」模式会同步写进每一部分
+    paths_rep = PostPaths(pdir, post_name(nos[-1]))
+    board_rep = _read_board_safe(paths_rep.board)
+
+    prefs = load_prefs()
+    assets, stats = [], {k: 0 for k in KIND_LABEL}
+    seen_assets = set()
+    episodes, segs = [], []
+
+    for no in nos:
+        paths = PostPaths(pdir, post_name(no))
+        board = board_rep if no == nos[-1] else _read_board_safe(paths.board)
+        prompts = read_prompts(paths.prompt)
+
+        # 资产：资产图是全剧共用的，同一个角色在几个部分里只留一张卡
+        for a in (board.get("assets") or []):
+            aid = a.get("id") or ""
+            akind = a.get("kind") or "character"
+            aname = a.get("name") or aid
+            dedup = (akind, aname)
+            if dedup in seen_assets:
+                continue
+            seen_assets.add(dedup)
+            rel = a.get("file") or f"资产图/{aname}.png"
+            apath = _safe_child(pdir, rel)
+            exists = os.path.isfile(apath)
+            if exists:
+                stats[akind] = stats.get(akind, 0) + 1
+            assets.append({
+                "id": aid, "kind": akind, "kindLabel": KIND_LABEL.get(akind, akind),
+                "name": aname,
+                "prompt": prompts["assets"].get(aid) or a.get("prompt") or "",
+                "rel": rel.replace("\\", "/"), "exists": exists,
+                "url": _media_url(name, rel.replace("\\", "/")) if exists else "",
+                "size": os.path.getsize(apath) if exists else 0,
+                # 单张图的 mtime：前端拿它做 &t= 缓存键，同名覆盖后才能换上新图
+                "mtime": int(os.path.getmtime(apath) * 1000) if exists else 0,
+                # 提示词存回哪个部分：全部模式下一张卡也要知道自己属于哪份
+                "post": paths.post, "postLabel": _post_label(no),
+                "key": f"{paths.post}/{aid}",
+            })
+
+        # 剧本：每个部分一张卡，改哪一部分的正文就写哪一部分的 txt
+        if os.path.isfile(paths.script):
+            episodes.append({
+                "no": no, "post": paths.post, "label": _post_label(no),
+                "file": os.path.basename(paths.script),
+                "text": _read_text(paths.script),
+            })
+        elif board.get("script"):
+            episodes.append({"no": no, "post": paths.post, "label": _post_label(no),
+                             "file": "", "text": board["script"]})
+
+        for i, s in enumerate(board.get("segments") or []):
+            sid = s.get("id") or f"P{i + 1:02d}"
+            segs.append({
+                "id": sid,
+                "title": s.get("title") or "",
+                "sec": s.get("sec"),
+                "prompt": prompts["segments"].get(sid) or s.get("prompt") or "",
+                "refs": s.get("refs") or [],
+                # 多集项目用 ep 分组（技能没写就是第一部分）
+                "ep": int(s.get("ep") or s.get("episode") or 1),
+                # 全部模式下同名的 PT01E01 可能出现在不同部分，用 post+id 当唯一键
+                "post": paths.post, "postLabel": _post_label(no),
+                "key": f"{paths.post}/{sid}",
+            })
+
+    board = board_rep
     # 设定显示优先级：本项目 board 里存的 → 上次用户改过的（全局记忆）→ 内置兜底。
     # 这样新项目一打开，看到的就是上次那套，不用重新填。
-    prefs = load_prefs()
     settings = dict(DEFAULT_SETTINGS)
     settings.update(prefs.get("settings") or {})
-    for k, v in (board.get("settings") or {}).items():
-        # 只收认识的字符串键：老 board 里可能混着空串/数字，别它们顶掉兜底值
-        if isinstance(v, str) and v.strip() and k in PREFS_KEYS:
-            settings[k] = v.strip()
+    # board 里可能混着空串/字符串数字/老字段，统一走 _clean_settings 规范化，
+    # 布尔和数值（二采那几项）也照类型收，不会把 true 写成字符串 "true"
+    settings.update(_clean_settings(board.get("settings") or {}))
     # 语言只认 zh / en（手改 board 写成别的就退回中文，别把技能搞懵）
     for k in LANG_KEYS:
         if settings.get(k) not in LANG_CHOICES:
@@ -551,55 +824,6 @@ def build_project(name: str) -> dict:
     style_val = board.get("style") or prefs.get("style") or ""
     # 用户 2026-12-05 明确要求：偏好只能来自独立的全局记忆文件，
     # 不许在打开旧项目时反手把它的设定倒进全局。这里不做任何迁移写入。
-
-    # 提示词以 提示词.txt 为准（用户可能在 txt 里直接改过），txt 里缺这条才回退 board
-    prompts = read_prompts(pdir)
-
-    # 资产：board 里没有 file 字段时按「资产图/<名字>.png」找
-    assets, stats = [], {k: 0 for k in KIND_LABEL}
-    for a in (board.get("assets") or []):
-        aid = a.get("id") or ""
-        akind = a.get("kind") or "character"
-        aname = a.get("name") or aid
-        rel = a.get("file") or f"资产图/{aname}.png"
-        path = _safe_child(pdir, rel)
-        exists = os.path.isfile(path)
-        if exists:
-            stats[akind] = stats.get(akind, 0) + 1
-        assets.append({
-            "id": aid, "kind": akind, "kindLabel": KIND_LABEL.get(akind, akind),
-            "name": aname,
-            "prompt": prompts["assets"].get(aid) or a.get("prompt") or "",
-            "rel": rel.replace("\\", "/"), "exists": exists,
-            "url": _media_url(name, rel.replace("\\", "/")) if exists else "",
-            "size": os.path.getsize(path) if exists else 0,
-            # 单张图的 mtime：前端拿它做 &t= 缓存键，同名覆盖后才能换上新图
-            "mtime": int(os.path.getmtime(path) * 1000) if exists else 0,
-        })
-
-    episodes = []
-    for no, path in _episode_files(pdir):
-        episodes.append({
-            "no": no,
-            "label": "第一部分" if no == 1 else f"第{_cn(no)}部分",
-            "file": os.path.basename(path),
-            "text": _read_text(path),
-        })
-    if not episodes and board.get("script"):
-        episodes.append({"no": 1, "label": "第一部分", "file": "", "text": board["script"]})
-
-    segs = []
-    for i, s in enumerate(board.get("segments") or []):
-        sid = s.get("id") or f"P{i + 1:02d}"
-        segs.append({
-            "id": sid,
-            "title": s.get("title") or "",
-            "sec": s.get("sec"),
-            "prompt": prompts["segments"].get(sid) or s.get("prompt") or "",
-            "refs": s.get("refs") or [],
-            # 多集项目用 ep 分组（技能没写就是第一部分）
-            "ep": int(s.get("ep") or s.get("episode") or 1),
-        })
 
     videos = []
     vdir = os.path.join(pdir, "视频")
@@ -617,6 +841,17 @@ def build_project(name: str) -> dict:
         "ok": True,
         "name": name,
         "path": pdir,
+        "post": "all" if want_all else paths_rep.post,
+        "postNo": 0 if want_all else paths_rep.no,
+        "postLabel": "全部" if want_all else _post_label(paths_rep.no),
+        "posts": [{"name": post_name(n), "no": n, "label": _post_label(n)} for n in post_list],
+        "files": {
+            "board": os.path.relpath(paths_rep.board, pdir).replace("\\", "/"),
+            "script": os.path.relpath(paths_rep.script, pdir).replace("\\", "/"),
+            "prompt": os.path.relpath(paths_rep.prompt, pdir).replace("\\", "/"),
+            "workflowAsset": os.path.relpath(paths_rep.wf_asset, pdir).replace("\\", "/"),
+            "workflowVideo": os.path.relpath(paths_rep.wf_video, pdir).replace("\\", "/"),
+        },
         "title": board.get("title") or name,
         "style": style_val,
         "settings": settings,
@@ -625,8 +860,8 @@ def build_project(name: str) -> dict:
         "episodes": episodes,
         "segments": segs,
         "videos": videos,
-        "promptText": _prompt_text(pdir),
-        "assetPromptText": _prompt_text(pdir),
+        "promptText": _prompt_text(paths_rep.prompt),
+        "assetPromptText": _prompt_text(paths_rep.prompt),
         # 面板两个蓝图输入框的候选（subgraphs 里实际有的），做成下拉就不会填错名
         "blueprints": list_blueprints(),
         # 自动开关：本项目 board 里有就照本项目的；没有就用全局「上次设定」，
@@ -690,10 +925,11 @@ async def _api_projects(request):
     ratios, mps = list(RATIO_CHOICES), list(MP_CHOICES)
     sources = []
     for p in projs:
-        try:
-            sources.append(_read_json(os.path.join(p["root"], p["name"], "board.json")).get("settings") or {})
-        except Exception:  # noqa: BLE001
-            pass
+        pdir = os.path.join(p["root"], p["name"])
+        for _bp, board in _load_all_boards(pdir):
+            st = board.get("settings") or {}
+            if st:
+                sources.append(st)
     sources.append(load_prefs().get("settings") or {})
     for st in sources:
         for k in ("assetRatio", "videoRatio"):
@@ -716,8 +952,9 @@ async def _api_projects(request):
 @routes.get("/drama3/api/project")
 async def _api_project(request):
     name = request.query.get("name") or ""
+    post = request.query.get("post") or ""
     try:
-        data = build_project(name)
+        data = build_project(name, post)
     except FileNotFoundError as err:
         return web.json_response({"ok": False, "error": str(err)}, status=404)
     except Exception as err:  # noqa: BLE001
@@ -744,25 +981,8 @@ async def _api_media(request):
     return resp
 
 
-@routes.post("/drama3/api/update")
-async def _api_update(request):
-    """改设定 / 风格 / 分集剧本正文，写回 board.json 和 剧本*.txt。"""
-    try:
-        body = await request.json()
-    except Exception:  # noqa: BLE001
-        return web.json_response({"ok": False, "error": "body 不是 JSON"}, status=400)
-    name = body.get("name") or ""
-    try:
-        pdir = find_project(name)
-    except FileNotFoundError as err:
-        return web.json_response({"ok": False, "error": str(err)}, status=404)
-
-    bpath = os.path.join(pdir, "board.json")
-    try:
-        board = _read_json(bpath)
-    except Exception:  # noqa: BLE001
-        board = {}
-
+def _patch_board(paths, board: dict, body: dict) -> list:
+    """把 body 里的风格/设定/自动开关写进某一部分的 board，返回改了哪些字段。"""
     changed = []
     if isinstance(body.get("style"), str) and body["style"] != board.get("style"):
         board["style"] = body["style"]
@@ -791,36 +1011,83 @@ async def _api_update(request):
         if au != (board.get("auto") or {}):
             board["auto"] = au
             changed.append("auto")
-    if changed:
-        with open(bpath, "w", encoding="utf-8") as fh:
-            json.dump(board, fh, ensure_ascii=False, indent=1)
-        # 用户在这一部剧里改过风格/设定/自动开关 → 记成「下次的默认值」。
-        # auto 也存全局：用户 2026-12-05 明确要求偏好不靠翻旧项目，靠全局文件记住。
-        pref_changed = any(c.startswith("settings") or c in ("style", "auto") for c in changed)
-        if pref_changed:
-            au = board.get("auto") if isinstance(body.get("auto"), dict) else None
-            # 清空蓝图输入框 = 回到默认那份，记忆里也要记默认值，别留着旧名字
-            pref_st = dict(_clean_settings(body.get("settings") or {}))
-            for k in BP_KEYS:
-                if k in (body.get("settings") or {}) and not pref_st.get(k):
-                    pref_st[k] = DEFAULT_SETTINGS[k]
-            save_prefs(style=body.get("style"),
-                       settings=pref_st if isinstance(body.get("settings"), dict) else None,
-                       auto=au, source=name)
-        # 设定/画幅变了 → 提示词.txt 头部那几行也得跟着变，不然两边对不上
-        if any(c.startswith("settings") or c == "style" for c in changed):
-            _write_text(os.path.join(pdir, "提示词.txt"), render_prompt_txt(board))
+    if not changed:
+        return changed
+    with open(paths.board, "w", encoding="utf-8") as fh:
+        json.dump(board, fh, ensure_ascii=False, indent=1)
+    # 用户在这一部剧里改过风格/设定/自动开关 → 记成「下次的默认值」。
+    # auto 也存全局：用户 2026-12-05 明确要求偏好不靠翻旧项目，靠全局文件记住。
+    au = board.get("auto") if isinstance(body.get("auto"), dict) else None
+    # 清空蓝图输入框 = 回到默认那份，记忆里也要记默认值，别留着旧名字
+    pref_st = dict(_clean_settings(body.get("settings") or {}))
+    for k in BP_KEYS:
+        if k in (body.get("settings") or {}) and not pref_st.get(k):
+            pref_st[k] = DEFAULT_SETTINGS[k]
+    save_prefs(style=body.get("style"),
+               settings=pref_st if isinstance(body.get("settings"), dict) else None,
+               auto=au, source=body.get("name") or "")
+    # 设定/画幅变了 → 这一部分的提示词 txt 头部那几行也得跟着变，不然两边对不上。
+    # 重渲染前先把 txt 里原有的正文贴回 board 副本：board 里没写 prompt 的老项目
+    # （提示词只存在 txt 里）不然会被整篇「（待写）」冲掉，全部模式一次改设定就毁一片。
+    if any(c.startswith("settings") or c == "style" for c in changed):
+        old = read_prompts(paths.prompt)
+        merged = json.loads(json.dumps(board, ensure_ascii=False))
+        for a in (merged.get("assets") or []):
+            if isinstance(a, dict) and not (a.get("prompt") or "").strip():
+                a["prompt"] = old["assets"].get(a.get("id") or "") or ""
+        for sg in (merged.get("segments") or []):
+            if isinstance(sg, dict) and not (sg.get("prompt") or "").strip():
+                sg["prompt"] = old["segments"].get(sg.get("id") or "") or ""
+        _write_text(paths.prompt, render_prompt_txt(merged))
+    return changed
 
+
+@routes.post("/drama3/api/update")
+async def _api_update(request):
+    """改设定 / 风格 / 剧本正文。post=all（或空）时设定会同步写进这部剧的每一部分。"""
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": "body 不是 JSON"}, status=400)
+    name = body.get("name") or ""
+    post = body.get("post") or ""
+    try:
+        pdir = find_project(name)
+    except FileNotFoundError as err:
+        return web.json_response({"ok": False, "error": str(err)}, status=404)
+
+    post_list = list_posts(pdir) or [1]
+    want_all = _is_all_post(post)
+    if want_all:
+        nos = list(post_list)
+    else:
+        no = post_no(post) or post_list[-1]
+        if no not in post_list:
+            no = post_list[-1]
+        nos = [no]
+
+    changed = []
+    for no in nos:
+        paths = PostPaths(pdir, post_name(no))
+        paths.ensure_dirs()
+        changed += _patch_board(paths, _read_board_safe(paths.board), body)
+
+    # 剧本正文：写进这一部分剧本所在的目录（新布局是 剧本/，老布局是项目根）
+    # 各部分的剧本都在同一个目录里，所以按文件名就能落到正确的那一份
+    # fname 只取 basename，跳不出项目目录
+    script_dir = os.path.dirname(PostPaths(pdir, post_name(nos[0])).script)
     for ep in (body.get("episodes") or []):
         fname = os.path.basename(ep.get("file") or "")
         text = ep.get("text")
-        if fname and isinstance(text, str):
-            with open(os.path.join(pdir, fname), "w", encoding="utf-8") as fh:
-                fh.write(text)
-            changed.append(fname)
+        if not fname or not isinstance(text, str):
+            continue
+        target = os.path.join(script_dir, fname)
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        changed.append(os.path.relpath(target, pdir).replace("\\", "/"))
 
     return web.json_response({"ok": True, "changed": changed,
-                              "project": build_project(name)})
+                              "project": build_project(name, "all" if want_all else post_name(nos[0]))})
 
 
 @routes.post("/drama3/api/prompt/save")
@@ -831,6 +1098,7 @@ async def _api_prompt_save(request):
     except Exception:  # noqa: BLE001
         return web.json_response({"ok": False, "error": "body 不是 JSON"}, status=400)
     name = body.get("name") or ""
+    post = body.get("post") or ""
     kind = "asset" if (body.get("kind") or "asset") == "asset" else "segment"
     item_id = str(body.get("id") or "")
     text = body.get("text")
@@ -840,13 +1108,14 @@ async def _api_prompt_save(request):
         pdir = find_project(name)
     except FileNotFoundError as err:
         return web.json_response({"ok": False, "error": str(err)}, status=404)
+    paths = PostPaths(pdir, post)
     try:
-        save_prompt(pdir, kind, item_id, text)
+        save_prompt(paths, kind, item_id, text)
     except KeyError as err:
         return web.json_response({"ok": False, "error": str(err)}, status=404)
     except Exception as err:  # noqa: BLE001
         return web.json_response({"ok": False, "error": f"{type(err).__name__}: {err}"}, status=500)
-    return web.json_response({"ok": True, "project": build_project(name)})
+    return web.json_response({"ok": True, "project": build_project(name, paths.post)})
 
 
 @routes.post("/drama3/api/asset/delete")
@@ -865,13 +1134,15 @@ async def _api_asset_delete(request):
         pdir = find_project(name)
     except FileNotFoundError as err:
         return web.json_response({"ok": False, "error": str(err)}, status=404)
-    bpath = os.path.join(pdir, "board.json")
-    board = _read_json(bpath)
-    hit = None
-    for a in (board.get("assets") or []):
-        if a.get("id") == aid:
-            hit = a
-            break
+    # 资产图是**全部部分共用**的：哪个 board 里有这条记录都要处理
+    boards = _load_all_boards(pdir)
+    hit, hit_paths = None, []
+    for bpath, board in boards:
+        for a in (board.get("assets") or []):
+            if a.get("id") == aid:
+                hit = a
+                hit_paths.append((bpath, board))
+                break
     if hit is None:
         return web.json_response({"ok": False, "error": "没这个资产"}, status=404)
 
@@ -887,12 +1158,13 @@ async def _api_asset_delete(request):
 
     file_only = bool(body.get("fileOnly"))
     if not file_only:
-        board["assets"] = [a for a in (board.get("assets") or []) if a.get("id") != aid]
-        with open(bpath, "w", encoding="utf-8") as fh:
-            json.dump(board, fh, ensure_ascii=False, indent=1)
+        for bpath, board in hit_paths:
+            board["assets"] = [a for a in (board.get("assets") or []) if a.get("id") != aid]
+            with open(bpath, "w", encoding="utf-8") as fh:
+                json.dump(board, fh, ensure_ascii=False, indent=1)
 
-    return web.json_response({"ok": True, "removed": removed,
-                              "fileOnly": file_only, "project": build_project(name)})
+    return web.json_response({"ok": True, "removed": removed, "fileOnly": file_only,
+                              "project": build_project(name, body.get("post") or "")})
 
 
 @routes.post("/drama3/api/asset/replace")
@@ -911,12 +1183,14 @@ async def _api_asset_replace(request):
     name = fields.get("name") or ""
     aid = fields.get("id") or ""
     pdir = find_project(name)
-    bpath = os.path.join(pdir, "board.json")
-    board = _read_json(bpath)
-    target_asset = None
-    for a in (board.get("assets") or []):
-        if a.get("id") == aid:
-            target_asset = a
+    # 资产图共用：在任何一个部分的 board 里找到这条记录都算数
+    target_asset, boards = None, _load_all_boards(pdir)
+    for _bp, board in boards:
+        for a in (board.get("assets") or []):
+            if a.get("id") == aid:
+                target_asset = a
+                break
+        if target_asset is not None:
             break
     if target_asset is None:
         return web.json_response({"ok": False, "error": "没这个资产"}, status=404)
@@ -926,10 +1200,18 @@ async def _api_asset_replace(request):
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     with open(dest, "wb") as fh:
         fh.write(file_bytes)
-    target_asset["file"] = rel.replace("\\", "/")
-    with open(bpath, "w", encoding="utf-8") as fh:
-        json.dump(board, fh, ensure_ascii=False, indent=1)
-    return web.json_response({"ok": True, "project": build_project(name)})
+    # 所有部分里同 id / 同名的资产都指向这张新图（共用一份文件）
+    aname = target_asset.get("name") or aid
+    for bpath, board in boards:
+        touched = False
+        for a in (board.get("assets") or []):
+            if a.get("id") == aid or (a.get("name") or "") == aname:
+                a["file"] = rel.replace("\\", "/")
+                touched = True
+        if touched:
+            with open(bpath, "w", encoding="utf-8") as fh:
+                json.dump(board, fh, ensure_ascii=False, indent=1)
+    return web.json_response({"ok": True, "project": build_project(name, fields.get("post") or "")})
 
 
 @routes.post("/drama3/api/asset/upload")
@@ -984,24 +1266,26 @@ async def _api_asset_upload(request):
         fh.write(blob)
     os.replace(tmp, dest)          # 原子替换，前端轮询不会读到半个文件
 
-    # board.json 里有同名资产就把 file 字段对齐，面板那边也就跟着显示
+    # board 里有同名资产就把 file 字段对齐（所有部分一起对齐），面板那边也就跟着显示
     note = ""
-    bpath = os.path.join(pdir, "board.json")
-    if os.path.isfile(bpath):
-        try:
-            board = _read_json(bpath)
-            hit = None
-            for a in (board.get("assets") or []):
-                if (a.get("name") or "").strip() == stem:
-                    hit = a
-                    break
-            if hit is not None:
-                hit["file"] = f"资产图/{stem}{ext}"
+    boards = _load_all_boards(pdir)
+    n_boards = 0
+    for bpath, board in boards:
+        hit = None
+        for a in (board.get("assets") or []):
+            if (a.get("name") or "").strip() == stem:
+                hit = a
+                break
+        if hit is not None:
+            hit["file"] = f"资产图/{stem}{ext}"
+            try:
                 with open(bpath, "w", encoding="utf-8") as fh:
                     json.dump(board, fh, ensure_ascii=False, indent=1)
-                note = "已同步 board.json"
-        except Exception:  # noqa: BLE001
-            pass
+                n_boards += 1
+            except Exception:  # noqa: BLE001
+                pass
+    if n_boards:
+        note = f"已同步 {n_boards} 份 board"
 
     st = os.stat(dest)
     return web.json_response({
@@ -1193,6 +1477,97 @@ async def _api_asset_stat(request):
     return web.json_response({"ok": True, "items": items})
 
 
+@routes.get("/drama3/api/latent/stat")
+async def _api_latent_stat(request):
+    """一采 latent 缓存统计：本项目多少段 / 多大，全部项目多少段 / 多大。
+
+    只统计 `output/<剧名>/latent/*.avlatent`，不碰资产图和成片。
+    """
+    project = (request.query.get("project") or "").strip()
+
+    def scan(pdir: str) -> dict:
+        d = os.path.join(pdir, LATENT_DIR)
+        count, size = 0, 0
+        if os.path.isdir(d):
+            for fn in os.listdir(d):
+                if not fn.lower().endswith(".avlatent"):
+                    continue
+                try:
+                    size += os.stat(os.path.join(d, fn)).st_size
+                    count += 1
+                except OSError:
+                    pass
+        return {"count": count, "bytes": size}
+
+    proj = {"count": 0, "bytes": 0}
+    if project:
+        try:
+            proj = scan(_project_dir(project))
+        except Exception:  # noqa: BLE001 —— 项目还没建就报 0，别让面板红
+            pass
+
+    total = {"count": 0, "bytes": 0}
+    for root in roots():
+        try:
+            names = os.listdir(root)
+        except OSError:
+            continue
+        for nm in names:
+            p = os.path.join(root, nm)
+            if not os.path.isdir(p) or not os.path.isdir(os.path.join(p, LATENT_DIR)):
+                continue
+            one = scan(p)
+            total["count"] += one["count"]
+            total["bytes"] += one["bytes"]
+    return web.json_response({"ok": True, "project": proj, "total": total})
+
+
+@routes.post("/drama3/api/latent/clear")
+async def _api_latent_clear(request):
+    """清空一采 latent 缓存。body: {project: "剧名"} 只清这一部，{all: true} 清全部。"""
+    body = {}
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        pass
+    all_ = bool(body.get("all"))
+    name = (body.get("project") or "").strip()
+
+    targets = []
+    if all_:
+        for root in roots():
+            try:
+                for nm in os.listdir(root):
+                    p = os.path.join(root, nm)
+                    if os.path.isdir(p) and os.path.isdir(os.path.join(p, LATENT_DIR)):
+                        targets.append(p)
+            except OSError:
+                continue
+    elif name:
+        targets = [_project_dir(name)]
+    else:
+        return web.json_response({"ok": False, "error": "要么给 project，要么 all=true"}, status=400)
+
+    removed, freed = 0, 0
+    for pdir in targets:
+        d = os.path.join(pdir, LATENT_DIR)
+        if not os.path.isdir(d):
+            continue
+        for fn in os.listdir(d):
+            if not fn.lower().endswith(".avlatent"):
+                continue
+            path = os.path.join(d, fn)
+            try:
+                freed += os.stat(path).st_size
+                os.remove(path)
+                removed += 1
+            except OSError as err:
+                print(f"[短剧][latent] 删不掉 {path}: {err}")
+    print(f"[短剧][latent] 清空缓存：{removed} 个 / {round(freed / 1048576, 1)} MB"
+          f"（{'全部项目' if all_ else name}）")
+    return web.json_response({"ok": True, "removed": removed, "bytes": freed})
+
+
 @routes.get("/drama3/api/video/stat")
 async def _api_video_stat(request):
     """给画布上的「视频保存」节点轮询用：一次问多个段名，回文件在不在 + 地址。
@@ -1379,16 +1754,20 @@ class DramaSaveVideo:
 # --------------------------------------------------------------------------- #
 # 节点注册
 # --------------------------------------------------------------------------- #
+from . import av_latent_io as _av_io  # noqa: E402 —— 音视频 latent 存 / 取
+
 NODE_CLASS_MAPPINGS = {
     "Drama3Panel": Drama3PanelNode,
     "DramaLoadAssetImage": DramaLoadAssetImage,
     "DramaSaveVideo": DramaSaveVideo,
+    **_av_io.NODE_CLASS_MAPPINGS,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "Drama3Panel": "🎬 短剧面板",
     "DramaLoadAssetImage": "🎬 资产图加载",
     "DramaSaveVideo": "🎬 视频保存",
+    **_av_io.NODE_DISPLAY_NAME_MAPPINGS,
 }
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]

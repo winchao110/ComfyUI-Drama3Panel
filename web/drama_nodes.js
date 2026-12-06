@@ -30,6 +30,7 @@ function injectStyle() {
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:ui-monospace,monospace}
   .dr-tip b{color:#c8cedb;font-weight:600}
   .dr-tip .warn{color:#e8b46a}
+  .dr-res{color:#7c8fa8;font-size:10px;min-height:13px}
   .dr-empty{color:#6b7280;font-size:11px;text-align:center;line-height:1.5;padding:6px}
   .dr-up{flex:0 0 auto;height:26px;display:flex;align-items:center;justify-content:center;gap:5px;
     border:1px solid #2c3140;border-radius:5px;background:#1d2130;color:#c8cedb;font-size:11.5px;
@@ -248,9 +249,13 @@ function buildVideoBox(node) {
   const tip = document.createElement("div");
   tip.className = "dr-tip";
   tip.textContent = "存到 项目/视频/<名字>.mp4";
-  box.append(media, tip);
+  // 分辨率单独一行：视频元数据 loadedmetadata 后才能拿到真实像素宽高。
+  // 不塞进 tip 那行是怕名字一长就被 ellipsis 截掉。
+  const res = document.createElement("div");
+  res.className = "dr-tip dr-res";
+  box.append(media, tip, res);
   // cur：当前播放地址（换片才重载，别每 3 秒打断一次播放）
-  node.__dramaV = { video, empty, tip, cur: "" };
+  node.__dramaV = { video, empty, tip, res, cur: "", resFor: "" };
   addDomWidget(node, "drama_video_view", box, 200);
   return box;
 }
@@ -286,6 +291,7 @@ function paintVideo(node, info) {
     d.tip.innerHTML = name
       ? `<span class="warn">缺片</span> · 视频/${name}.mp4`
       : "存到 项目/视频/&lt;名字&gt;.mp4";
+    if (d.res) d.res.textContent = "";
     return;
   }
 
@@ -293,6 +299,15 @@ function paintVideo(node, info) {
   if (src && src !== d.cur) {
     // 只有换了片（mtime 变）才重载，正常轮询不会打断正在看的进度
     d.cur = src;
+    d.resFor = "";                      // 换片了，旧分辨率先清掉
+    if (d.res) d.res.textContent = "";
+    // 元数据到手后把「宽×高」填到播放器下方那一行
+    d.video.addEventListener("loadedmetadata", () => {
+      const w = d.video.videoWidth || 0, h = d.video.videoHeight || 0;
+      if (!w || !h) return;
+      d.resFor = `${w}×${h}`;
+      if (d.res) d.res.textContent = `分辨率 ${d.resFor}`;
+    }, { once: true });
     d.video.src = src;
     d.video.load();
   }
@@ -301,8 +316,9 @@ function paintVideo(node, info) {
   const mb = info.size ? `${(info.size / 1048576).toFixed(1)} MB · ` : "";
   d.tip.innerHTML = `<b>${info.name || name}</b> · ${mb}` +
                     `${new Date(info.mtime || Date.now()).toLocaleTimeString()}`;
+  // 已缓存的元数据（同一 src 重绘时用）
+  if (d.res && d.resFor) d.res.textContent = `分辨率 ${d.resFor}`;
 }
-
 async function fetchVideoFor(node) {
   const project = widgetValue(node, "project");
   const name = widgetValue(node, "name");
