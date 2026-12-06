@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>短剧素材库</title>
+<!-- 与短剧面板共用同一份样式：深色/金属皮肤、顶栏、导航、资产卡全部长得一样 -->
+<link rel="stylesheet" href="/extensions/ComfyUI-Drama3Panel/drama3.css">
+<style>
+  /* 素材库自己的少量补充：分类导航、卡片选中态、新建分类行 */
+  #cats{display:flex;flex-direction:column;gap:3px}
+  #nav .nav-item .cnt{margin-left:auto;font-size:11px;color:var(--tx3);font-style:normal}
+  #nav .nav-item.on .cnt{color:var(--acc)}
+  .nav-add{padding:6px 2px 0}
+  .nav-add>.btn{width:100%;height:30px;font-size:12px}
+  #newCatRow{display:none;gap:4px;padding:6px 2px 0;flex-wrap:wrap}
+  #newCatRow.on{display:flex}
+  #newCatRow input{flex:1;min-width:0;height:30px;background:var(--panel);border:1px solid var(--line2);
+    border-radius:7px;padding:0 8px;font-size:12px;color:var(--tx);outline:none;font-family:inherit}
+  #newCatRow .btn{height:30px;padding:0 10px}
+  #pickTip{font-size:12px;color:var(--tx3);white-space:nowrap}
+  .acard.sel{border-color:var(--acc-line);box-shadow:0 0 0 2px var(--acc-soft)}
+  .thumb{cursor:pointer}
+  .thumb .tick{position:absolute;right:7px;top:7px;width:20px;height:20px;border-radius:50%;
+    background:var(--acc);color:#fff;font-size:12px;display:none;align-items:center;justify-content:center;
+    box-shadow:0 2px 6px var(--metal-lo2)}
+  .acard.sel .thumb .tick{display:flex}
+  .aname .kb{margin-left:auto;font-size:10.5px;color:var(--tx3)}
+  .imgops .pick:hover{background:var(--acc-soft);color:var(--acc)}
+  .imgops .del:hover{background:var(--bad-soft);color:var(--bad)}
+</style>
+<script>
+  // 首帧前定主题，避免深色下闪白（跟短剧面板同一个 key）
+  try { if (localStorage.getItem("drama3.theme") === "dark") document.documentElement.dataset.theme = "dark"; } catch (e) {}
+</script>
+</head>
+<body>
+<div style="display:flex;flex-direction:column;height:100%">
+  <div id="top">
+    <div id="logo"><span class="dot">🎬</span>短剧素材库</div>
+    <span id="pathTip">output/_短剧素材库</span>
+    <div class="sp"></div>
+    <span id="pickTip">已选 0 张</span>
+    <button class="btn ghost" id="refreshBtn" title="重新读取素材库">刷新</button>
+    <button class="btn" id="closeBtn" title="关闭（Esc）">✕</button>
+  </div>
+
+  <div id="main">
+    <div id="nav">
+      <div id="cats"></div>
+      <div class="nav-add">
+        <button class="btn ghost" id="newCatBtn">＋ 新建分类</button>
+        <div id="newCatRow">
+          <input id="newCatIn" placeholder="分类名" maxlength="20">
+          <button class="btn pri" id="newCatOk">建</button>
+        </div>
+      </div>
+      <div class="tip"><button id="themeBtn" type="button" title="切换深色主题">🌙</button></div>
+    </div>
+
+    <div id="stage">
+      <div class="page on">
+        <div class="filterbar">
+          <button class="btn pri" id="uploadBtn">⬆ 上传图片</button>
+          <input type="file" id="fileIn" multiple accept="image/*" hidden>
+          <span class="right" id="tipText"></span>
+          <button class="btn" id="clearPick">取消选择</button>
+          <button class="btn pri" id="addBtn" disabled>添加到节点</button>
+        </div>
+        <div class="agrid" id="grid"></div>
+      </div>
+    </div>
+  </div>
+</div>
+<div id="toast"></div>
+
+<script>
+const DEBUG = true;
+const dbg = (...a) => { if (DEBUG) console.log("[素材库]", ...a); };
+const $ = (s) => document.querySelector(s);
+const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) =>
+  ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+let CATS = [], ITEMS = [], SEL = new Set(), CUR = "全部";
+
+/* 从哪儿打开的，决定按钮干什么：
+   · 多图载入节点（无参数）→ 多选，「添加 N 张到节点」，把路径回传画布
+   · 短剧面板资产卡（?mode=asset&project&post&id&name）→ 单选，「添加到资产」，
+     选一张直接覆盖那个资产的资产图 */
+const Q = new URLSearchParams(location.search);
+const TARGET = Q.get("mode") === "asset" ? {
+  project: Q.get("project") || "", post: Q.get("post") || "",
+  id: Q.get("id") || "", name: Q.get("name") || "",
+} : null;
+
+/* 内嵌在 ComfyUI 里时父页有 __drama3_closeLibrary；独立弹窗时退回 window.close() */
+const EMBEDDED = !!(window.parent && window.parent !== window);
+function closeSelf() {
+  if (EMBEDDED) {
+    try { window.parent.__drama3_closeLibrary?.(); } catch (e) {}
+    return;
+  }
+  window.close();
+}
+function postHost(msg) {
+  const host = EMBEDDED ? window.parent : window.opener;
+  try { host?.postMessage(msg, "*"); } catch (e) {}
+}
+
+function toast(msg, bad) {
+  const el = document.createElement("div");
+  el.className = "tst" + (bad ? " bad" : "");
+  el.textContent = msg;
+  $("#toast").appendChild(el);
+  setTimeout(() => el.remove(), 2600);
+}
+
+/* 主题沿用短剧面板的 key，两个页面一致 */
+function applyTheme(dark) {
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  try { localStorage.setItem("drama3.theme", dark ? "dark" : "light"); } catch (e) {}
+  $("#themeBtn").textContent = dark ? "☀" : "🌙";
+}
+applyTheme(document.documentElement.dataset.theme === "dark");
+$("#themeBtn").onclick = () => applyTheme(document.documentElement.dataset.theme !== "dark");
+$("#closeBtn").onclick = closeSelf;
+$("#refreshBtn").onclick = () => load();
+
+const CAT_ICO = { "全部": "🗂", "人物": "👤", "场景": "🏠", "道具": "🧰", "其他": "📦" };
+const KIND_OF_CAT = { "人物": "character", "场景": "scene", "道具": "prop" };
+
+async function load() {
+  const r = await fetch("/drama3/api/library").then((x) => x.json()).catch(() => null);
+  if (!r?.ok) { toast("素材库读取失败", true); return; }
+  CATS = r.categories || [];
+  ITEMS = r.items || [];
+  dbg("1 载入完成", "分类", CATS.length, "素材", ITEMS.length);
+  renderCats(); renderGrid(); updateInfo();
+}
+
+function renderCats() {
+  const all = ["全部", ...CATS];
+  if (!all.includes(CUR)) CUR = "全部";
+  const box = $("#cats");
+  box.innerHTML = all.map((c) => {
+    const n = c === "全部" ? ITEMS.length : ITEMS.filter((x) => x.cat === c).length;
+    const ico = CAT_ICO[c] || "📁";
+    return `<div class="nav-item${c === CUR ? " on" : ""}" data-cat="${esc(c)}">` +
+      `<span class="ico">${ico}</span>${esc(c)}<i class="cnt">${n}</i></div>`;
+  }).join("");
+  box.querySelectorAll(".nav-item").forEach((el) => {
+    el.onclick = () => { CUR = el.dataset.cat; dbg("2 切分类", CUR); renderCats(); renderGrid(); };
+  });
+}
+
+function renderGrid() {
+  const box = $("#grid");
+  const list = CUR === "全部" ? ITEMS : ITEMS.filter((x) => x.cat === CUR);
+  if (!list.length) {
+    box.innerHTML = `<div class="empty"><b>🖼</b>${ITEMS.length ? "这个分类还没有素材" : "素材库还是空的"}` +
+      `<div>点左上「⬆ 上传图片」传几张，或在短剧面板资产卡上点「加入素材库」</div></div>`;
+    return;
+  }
+  box.innerHTML = "";
+  list.forEach((it) => {
+    const kind = KIND_OF_CAT[it.cat] || "";
+    const d = document.createElement("div");
+    d.className = "acard" + (SEL.has(it.rel) ? " sel" : "");
+    d.innerHTML = `
+      <div class="thumb" title="${esc(it.name)}">
+        <span class="tag ${kind}">${esc(it.cat)}</span><span class="tick">✓</span>
+        <img src="${it.url}&t=${it.mtime || 0}" loading="lazy" alt="${esc(it.name)}">
+      </div>
+      <div class="imgops">
+        <button class="pick">${SEL.has(it.rel) ? "取消选择" : "选择"}</button>
+        <button class="del">删除</button>
+      </div>
+      <div class="aname"><b title="${esc(it.name)}">${esc(it.name)}</b>
+        <span class="kb">${(it.size / 1024).toFixed(0)} KB</span></div>`;
+
+    const pick = () => {
+      if (TARGET) {
+        // 换资产图：一次只认一张，点第二张就顶掉第一张
+        if (SEL.has(it.rel)) SEL.delete(it.rel);
+        else { SEL.clear(); SEL.add(it.rel); }
+      } else if (SEL.has(it.rel)) SEL.delete(it.rel);
+      else SEL.add(it.rel);
+      dbg("3 选择", Array.from(SEL));
+      renderGrid(); updateInfo();
+    };
+    d.querySelector(".thumb").onclick = pick;
+    d.querySelector(".pick").onclick = pick;
+    d.querySelector(".del").onclick = async (e) => {
+      e.stopPropagation();
+      if (!window.confirm(`删除素材「${it.name}」？\n\n只删这张图，不影响短剧项目里的资产图。`)) return;
+      const r = await fetch("/drama3/api/library/delete", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rel: it.rel }),
+      }).then((x) => x.json()).catch(() => null);
+      if (r?.ok) { SEL.delete(it.rel); toast("已删除"); load(); }
+      else toast("删除失败", true);
+    };
+    box.appendChild(d);
+  });
+}
+
+function updateInfo() {
+  $("#pickTip").textContent = `已选 ${SEL.size} 张`;
+  $("#addBtn").disabled = SEL.size === 0;
+  if (TARGET) {
+    $("#pickTip").innerHTML = `目标资产 <b>${esc(TARGET.name || TARGET.id)}</b> · 已选 ${SEL.size} 张`;
+    $("#addBtn").textContent = "添加到资产";
+    $("#tipText").textContent = "选一张图替换这个资产的资产图";
+  } else {
+    $("#addBtn").textContent = SEL.size ? `添加 ${SEL.size} 张到节点` : "添加到节点";
+    $("#tipText").textContent = "";
+  }
+}
+
+/* 上传：当前分类就是目标分类；「全部」时进「其他」 */
+$("#uploadBtn").onclick = () => {
+  $("#fileIn").dataset.cat = CUR === "全部" ? "其他" : CUR;
+  $("#fileIn").click();
+};
+$("#fileIn").onchange = async () => {
+  const files = Array.from($("#fileIn").files || []);
+  if (!files.length) return;
+  const cat = $("#fileIn").dataset.cat || "其他";
+  dbg("4 上传开始", cat, files.length);
+  const fd = new FormData();
+  fd.append("category", cat);
+  for (const f of files) fd.append("file", f, f.name);
+  const btn = $("#uploadBtn");
+  const old = btn.textContent;
+  btn.disabled = true; btn.textContent = "上传中…";
+  try {
+    const r = await fetch("/drama3/api/library/upload", { method: "POST", body: fd })
+      .then((x) => x.json()).catch(() => null);
+    if (!r?.ok) throw new Error(r?.error || "上传失败");
+    toast(`已传 ${r.items.length} 张到「${cat}」`);
+    dbg("5 上传完成", r.items.map((x) => x.rel));
+    load();
+  } catch (err) {
+    toast("上传失败：" + (err?.message || err), true);
+  } finally {
+    btn.disabled = false; btn.textContent = old;
+    $("#fileIn").value = "";
+  }
+};
+
+/* 新建分类 */
+$("#newCatBtn").onclick = () => {
+  $("#newCatRow").classList.toggle("on");
+  if ($("#newCatRow").classList.contains("on")) $("#newCatIn").focus();
+};
+async function createCat() {
+  const name = $("#newCatIn").value.trim();
+  if (!name) { $("#newCatRow").classList.remove("on"); return; }
+  const r = await fetch("/drama3/api/library/category", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  }).then((x) => x.json()).catch(() => null);
+  if (r?.ok) {
+    toast(`已建分类「${name}」`);
+    CUR = name;
+    $("#newCatIn").value = "";
+    $("#newCatRow").classList.remove("on");
+    load();
+  } else toast(r?.error || "新建失败", true);
+}
+$("#newCatOk").onclick = createCat;
+$("#newCatIn").addEventListener("keydown", (e) => { if (e.key === "Enter") createCat(); });
+
+/* 取消选择 / 回传给打开它的多图载入节点 */
+$("#clearPick").onclick = () => { SEL.clear(); renderGrid(); updateInfo(); };
+
+/* 换资产图：选了 1 张就直接覆盖短剧资产的资产图（跟节点多选加图是两条路） */
+async function replaceAsset(rel) {
+  const btn = $("#addBtn");
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "替换中…";
+  try {
+    const resp = await fetch(`/drama3/api/library/media?path=${encodeURIComponent(rel)}`);
+    if (!resp.ok) throw new Error("素材读不出来");
+    const blob = await resp.blob();
+    const fname = rel.split("/").pop() || "image.png";
+    const fd = new FormData();
+    fd.append("name", TARGET.project);
+    fd.append("post", TARGET.post);
+    fd.append("id", TARGET.id);
+    fd.append("file", new File([blob], fname, { type: blob.type || "image/png" }));
+    const r = await fetch("/drama3/api/asset/replace", { method: "POST", body: fd })
+      .then((x) => x.json()).catch(() => null);
+    if (!r?.ok) throw new Error(r?.error || "替换失败");
+    dbg("6 已替换资产", TARGET.name || TARGET.id, rel);
+    toast(`已替换资产「${TARGET.name || TARGET.id}」的图`);
+    postHost({ type: "drama3_asset_replaced", project: TARGET.project, name: TARGET.name, rel });
+  } catch (err) {
+    console.warn("[素材库] 替换失败", err);
+    toast("替换失败：" + (err?.message || err), true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
+$("#addBtn").onclick = () => {
+  const paths = Array.from(SEL);
+  if (!paths.length) return;
+  if (TARGET) { replaceAsset(paths[0]); return; }
+  dbg("7 回传节点", paths.length);
+  postHost({ type: "drama3_library_pick", paths });
+  toast(`已加入节点 · ${paths.length} 张`);
+  setTimeout(closeSelf, 350);
+};
+
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  const a = document.activeElement;
+  if (a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA")) { a.blur(); return; }
+  closeSelf();
+});
+
+if (TARGET) {
+  $("#pathTip").textContent = `替换资产「${TARGET.name || TARGET.id}」的图`;
+  document.title = `素材库 · 替换资产 ${TARGET.name || TARGET.id}`;
+  dbg("0 资产替换模式", TARGET);
+}
+
+load();
+</script>
+</body>
+</html>

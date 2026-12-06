@@ -150,6 +150,13 @@
   /* ---------------- 剧本 ---------------- */
   .eps-tip{margin:15px 2px 11px;font-size:11.5px;line-height:1.7;color:var(--tx2);
     border-left:2px solid var(--acc-line);padding:1px 0 1px 9px}
+  /* 设置页保存条：放在 1 / 2 两块上方，明确它同时保存两块 */
+  .savebar{display:flex;align-items:center;gap:12px;margin:14px 2px 12px;
+    padding:8px 12px;background:var(--panel2);border:1px solid var(--line);border-radius:8px}
+  .savebar-tip{font-size:11.5px;color:var(--tx2);line-height:1.5}
+  .savebar-tip b{color:var(--tx);font-weight:600}
+  .savebar .btn{margin-left:auto;flex:0 0 auto}
+  @media (max-width:800px){ .savebar{flex-wrap:wrap} .savebar .btn{margin-left:0} }
   .eps{display:flex;gap:14px;overflow-x:auto;padding-bottom:10px;margin-top:0}
   .ep{flex:0 0 400px;background:var(--panel);border:1px solid var(--line);border-radius:9px;
     display:flex;flex-direction:column;overflow:hidden;box-shadow:var(--sh)}
@@ -205,13 +212,17 @@
     box-shadow:inset 0 0 0 1px var(--acc-line)}
   .pt[placeholder]{color:var(--tx3)}
 
-  /* 图下操作条：删除 / 上传 */
-  .imgops{display:flex;border-top:1px solid var(--line);border-bottom:1px solid var(--line);
-    background:var(--panel2)}
-  .imgops button{flex:1;height:28px;border:0;background:transparent;color:var(--tx2);
-    font-size:11.5px;cursor:pointer;transition:.12s;font-family:inherit}
-  .imgops button+button{border-left:1px solid var(--line)}
+  /* 图下操作条：加入素材库 / 打开素材库 / 上传 / 删除（2×2，卡片窄，一行塞不下四个） */
+  .imgops{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid var(--line);
+    border-bottom:1px solid var(--line);background:var(--panel2)}
+  .imgops button{height:27px;border:0;background:transparent;color:var(--tx2);
+    font-size:11.5px;cursor:pointer;transition:.12s;font-family:inherit;min-width:0;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 4px}
+  .imgops button:nth-child(even){border-left:1px solid var(--line)}
+  .imgops button:nth-child(n+3){border-top:1px solid var(--line)}
   .imgops .up:hover{background:var(--acc-soft);color:var(--acc)}
+  .imgops .lib:hover{background:var(--tagsc-bg);color:var(--tagsc-c)}
+  .imgops .open:hover{background:var(--acc-soft);color:var(--acc)}
   .imgops .del:hover{background:var(--bad-soft);color:var(--bad)}
   .imgops button:disabled{color:var(--disabled);cursor:not-allowed;background:transparent}
   .imgops button:disabled:hover{background:transparent;color:var(--disabled)}
@@ -297,6 +308,39 @@
   #lb img{max-width:82vw;max-height:74vh;border-radius:8px;box-shadow:0 24px 60px rgba(0,0,0,.5);background:var(--panel)}
   #lb .ops{display:flex;gap:8px}
   #lb .t{color:#e7ebf2;font-size:13px}
+
+  /* ---------------- 加入素材库 对话框 ---------------- */
+  #libDlg{position:fixed;inset:0;background:rgba(20,24,32,.5);z-index:55;display:none;
+    align-items:center;justify-content:center;backdrop-filter:blur(2px)}
+  #libDlg.on{display:flex}
+  #libDlg .box{width:min(520px,92vw);max-height:88vh;display:flex;flex-direction:column;
+    background:var(--panel);border:1px solid var(--line2);border-radius:12px;
+    box-shadow:var(--shadow-toast);overflow:hidden;animation:tin .16s ease}
+  #libDlg .hd{height:44px;flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:0 6px 0 14px;
+    border-bottom:1px solid var(--line);font-size:13px;font-weight:600;color:var(--tx)}
+  #libDlg .hd .x{margin-left:auto;width:28px;height:28px;border:0;border-radius:7px;background:transparent;
+    color:var(--tx3);font-size:17px;line-height:1;cursor:pointer;font-family:inherit}
+  #libDlg .hd .x:hover{background:var(--hover3);color:var(--tx)}
+  #libDlg .bd{display:flex;gap:14px;padding:14px;overflow:auto}
+  #libDlg .pv{width:130px;height:130px;flex:0 0 auto;border-radius:8px;border:1px solid var(--line2);
+    background:var(--thumb);display:flex;align-items:center;justify-content:center;overflow:hidden}
+  #libDlg .pv img{max-width:100%;max-height:100%;object-fit:contain;display:block}
+  #libDlg .fd{flex:1;min-width:0;display:flex;flex-direction:column;gap:10px}
+  #libDlg .frow{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--tx2)}
+  #libDlg .frow>span{width:42px;flex:0 0 auto;color:var(--tx2)}
+  #libDlg .frow .inp{height:32px;font-size:12.5px}
+  #libDlg select.inp{padding:0 8px;color:var(--tx);font-family:inherit;cursor:pointer}
+  #libDlg .src{font-size:11px;color:var(--tx3);word-break:break-all;line-height:1.5}
+  #libDlg .src b{color:var(--tx2);font-weight:500}
+  #libDlg .warn{display:none;margin:0 14px 12px;padding:8px 11px;border-radius:8px;
+    background:var(--bad-soft);border:1px solid var(--bad-line);color:var(--bad);font-size:12px;line-height:1.6}
+  #libDlg .warn b{font-weight:600}
+  #libDlg.warnOn .warn{display:block}
+  #libDlg .ft{flex:0 0 auto;display:flex;justify-content:flex-end;gap:8px;padding:11px 14px;
+    border-top:1px solid var(--line);background:var(--panel2)}
+  #libDlg .ft .btn{height:30px;min-width:72px}
+  #libDlg .ft .btn.pri.warnbtn{background:var(--bad);border-color:var(--bad);color:#fff}
+  #libDlg .ft .btn.pri.warnbtn:hover{background:#c81e1e}
 
   /* ---------------- toast ---------------- */
   #toast{position:fixed;right:18px;bottom:16px;display:flex;flex-direction:column;gap:7px;
@@ -518,8 +562,12 @@
       <!-- 设置页：本剧设定 + 二采设置 -->
       <div class="page" id="page-settings">
         <div class="eps-tip" id="allTip" style="display:none">当前是<b>「全部」</b>：这里改的设定会同步写进这部剧的<b>每一部分</b>（Post1 / Post2 …）。只想改某一部分，请在顶部「部分」下拉切到那一份。</div>
+        <div class="savebar">
+          <span class="savebar-tip">下面的 <b>1. 本剧设定</b> 和 <b>2. 二采设置</b> 都由这个按钮一起保存，改完点一次即可。</span>
+          <button class="btn pri" id="saveSettingsBtn" type="button" title="把 1.本剧设定 和 2.二采设置 一起保存到本部分 board.json，并记为下次新项目的默认值">保存设置</button>
+        </div>
         <div class="card">
-          <h3><span class="no">1.</span>本剧设定<button class="btn pri" id="saveSettingsBtn" type="button" title="把上面的设定保存到本部分 board.json 并记为新项目默认值" style="margin-left:auto">保存设置</button></h3>
+          <h3><span class="no">1.</span>本剧设定</h3>
           <div class="field">
             <label>风格</label>
             <input class="inp" id="styleInp" placeholder="真人实拍电影质感，现代都市写实，柯达 Vision3 250D 日光胶片色调，冷调写实，颗粒细腻">
@@ -609,6 +657,25 @@
     <button class="btn" id="lbClose">关闭</button>
   </div>
   <input type="file" id="lbFile" accept="image/*" style="display:none">
+</div>
+
+<div id="libDlg">
+  <div class="box">
+    <div class="hd"><span>加入素材库</span><button class="x" id="libDlgX" title="关闭">×</button></div>
+    <div class="bd">
+      <div class="pv"><img id="libDlgImg" alt=""></div>
+      <div class="fd">
+        <label class="frow"><span>分类</span><select class="inp" id="libDlgCat"></select></label>
+        <label class="frow"><span>素材名</span><input class="inp" id="libDlgName" spellcheck="false"></label>
+        <div class="src">原图：<b id="libDlgSrc"></b></div>
+      </div>
+    </div>
+    <div class="warn" id="libDlgWarn"></div>
+    <div class="ft">
+      <button class="btn" id="libDlgCancel">取消</button>
+      <button class="btn pri" id="libDlgSave">保存</button>
+    </div>
+  </div>
 </div>
 
 <div id="toast"></div>
@@ -903,8 +970,10 @@ function renderAssets(p) {
           : `<div class="miss">图还没生成<div style="font-size:10.5px">${esc(a.rel)}</div></div>`}
       </div>
       <div class="imgops">
+        <button class="lib"${a.exists ? ` title="加入素材库：弹框选分类、改素材名"` : ` disabled title="图还没生成"`}>加入素材库</button>
+        <button class="open" title="打开素材库，挑一张图替换这个资产">打开素材库</button>
+        <button class="up" title="上传替换这张资产图">上传</button>
         <button class="del"${a.exists ? "" : " disabled title=\"图还没生成\""}>删除</button>
-        <button class="up">上传</button>
       </div>
       <div class="aname"><b title="${esc(a.name)}">${esc(a.name)}</b>
         <span class="aid">${esc(a.id)}</span>
@@ -934,10 +1003,133 @@ function renderAssets(p) {
     d.querySelector(".thumb").onclick = () => openLightbox(a);
     d.querySelector(".up").onclick = () => pickImageFor(a);
     d.querySelector(".del").onclick = () => removeAsset(a);
+    d.querySelector(".lib").onclick = () => openLibraryDialog(a);
+    d.querySelector(".open").onclick = () => openLibraryPage(a);
     box.appendChild(d);
     grow(pta);   // 必须挂进 DOM 之后量，没挂上时 scrollHeight 是 0
   });
 }
+
+// ---------------------------------------------------------------- 加入素材库
+// 资产类型 → 默认分类（跟后端 LIB_CAT_BY_KIND 一致）；面板上道具叫「物品」
+const LIB_CAT_BY_KIND = { character: "人物", scene: "场景", prop: "道具" };
+let libDlgAsset = null;     // 当前要入库的资产
+let libDlgMode = "save";    // save = 保存；replace = 重名确认后的替换
+
+function openLibraryPage(a) {
+  // 从短剧资产卡打开 = 「换资产图」模式：素材库页按钮变成「添加到资产」，
+  // 选一张就直接覆盖这个资产的资产图（跟节点上多选加图是两回事）
+  let url = "/drama3/library";
+  if (a) {
+    const q = new URLSearchParams({
+      mode: "asset", project: STATE.current?.name || "",
+      post: a.post || STATE.post || "", id: a.id || "",
+      name: a.name || "", kind: a.kind || "",
+    });
+    url += "?" + q.toString();
+  }
+  // 内嵌在 ComfyUI 时，交给父页开一个覆盖画布的 iframe（跟短剧面板同一个壳）；
+  // 单独打开面板页（不在 iframe 里）才退回浏览器窗口
+  const fn = (window.parent !== window) ? window.parent.__drama3_openLibrary : null;
+  if (typeof fn === "function") { fn(url); return; }
+  window.open(url, "drama3_library", "width=1180,height=820");
+}
+
+function libDialogReset() {
+  libDlgMode = "save";
+  $("#libDlg").classList.remove("warnOn");
+  $("#libDlgWarn").innerHTML = "";
+  const b = $("#libDlgSave");
+  b.textContent = "保存";
+  b.classList.remove("warnbtn");
+  b.disabled = false;
+}
+
+function closeLibraryDialog() {
+  $("#libDlg").classList.remove("on");
+  libDlgAsset = null;
+  libDialogReset();
+}
+
+async function openLibraryDialog(a) {
+  const p = STATE.current;
+  if (!p) return;
+  if (!a.exists) { toast("这张图还没生成，先上传或生成后再入库", true); return; }
+
+  libDlgAsset = a;
+  libDialogReset();
+  $("#libDlgImg").src = a.url + "&t=" + Date.now();
+  $("#libDlgName").value = a.name;
+  $("#libDlgSrc").textContent = a.rel;
+
+  // 分类下拉：读素材库现有分类；默认按资产类型挑，切不到就补一个同名项
+  const sel = $("#libDlgCat");
+  const want = LIB_CAT_BY_KIND[a.kind] || "其他";
+  let cats = ["人物", "场景", "道具", "其他"];
+  try {
+    const r = await fetch(`${API}/library`).then(r => r.json());
+    if (r?.ok && Array.isArray(r.categories) && r.categories.length) cats = r.categories.slice();
+  } catch { /* 读不到就用默认四个 */ }
+  if (!cats.includes(want)) cats.unshift(want);
+  sel.innerHTML = cats.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
+  sel.value = want;
+
+  $("#libDlg").classList.add("on");
+  setTimeout(() => { const n = $("#libDlgName"); n.focus(); n.select(); }, 30);
+}
+
+// 改分类/改名 = 用户重新决定了，重名确认状态清掉，回到「保存」
+["libDlgCat", "libDlgName"].forEach(id => {
+  $(`#${id}`).addEventListener("input", libDialogReset);
+  $(`#${id}`).addEventListener("change", libDialogReset);
+});
+
+async function saveLibraryDialog(overwrite) {
+  const p = STATE.current, a = libDlgAsset;
+  if (!p || !a) return;
+  const cat = $("#libDlgCat").value;
+  const name = ($("#libDlgName").value || "").trim();
+  if (!name) { toast("素材名不能空", true); $("#libDlgName").focus(); return; }
+
+  const btn = $("#libDlgSave");
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = overwrite ? "替换中…" : "保存中…";
+  const r = await fetch(`${API}/library/add`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      project: p.name, post: a.post || STATE.post, id: a.id,
+      name: a.name, kind: a.kind, rel: a.rel,
+      category: cat, filename: name, overwrite: overwrite ? 1 : 0,
+    }),
+  }).then(r => r.json().catch(() => null)).catch(() => null);
+  btn.disabled = false;
+  btn.textContent = old;
+
+  if (r?.ok) {
+    const it = r.item || {};
+    closeLibraryDialog();
+    toast(`已加入素材库 · ${r.category}/${it.name}${r.reused ? "（内容相同，直接复用）" : r.replaced ? "（已替换原图）" : ""}`);
+    return;
+  }
+  if (r?.code === "exists") {
+    // 重名：不自动改名，摆出「替换 / 取消」让用户定
+    libDlgMode = "replace";
+    $("#libDlgWarn").innerHTML =
+      `「<b>${esc(r.category)}</b>」分类里已经有 <b>${esc(r.name)}</b>，替换会覆盖库里那张图。`;
+    $("#libDlg").classList.add("warnOn");
+    btn.textContent = "替换";
+    btn.classList.add("warnbtn");
+    btn.focus();
+    return;
+  }
+  toast(r?.error || "入库失败", true);
+}
+
+$("#libDlgSave").onclick = () => saveLibraryDialog(libDlgMode === "replace");
+$("#libDlgCancel").onclick = closeLibraryDialog;
+$("#libDlgX").onclick = closeLibraryDialog;
+$("#libDlg").onclick = e => { if (e.target.id === "libDlg") closeLibraryDialog(); };
 
 // 删除：只删磁盘上的资产图，卡片、提示词都留着（之后可以再上传或重新生成）
 async function removeAsset(a) {
@@ -1426,6 +1618,7 @@ $("#lbFile").onchange = async e => {
 
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape") return;
+  if ($("#libDlg").classList.contains("on")) { closeLibraryDialog(); return; }
   if ($("#lb").classList.contains("on")) { $("#lb").classList.remove("on"); return; }
   // 正在写提示词时 Esc 只退出输入，不关面板
   const a = document.activeElement;
@@ -1435,6 +1628,11 @@ document.addEventListener("keydown", e => {
 
 window.addEventListener("message", ev => {
   if (ev.data?.type === "drama3-refresh") loadProjects(true);
+  // 素材库页在「换资产图」模式下替换完成：立刻重载当前项目 + 提示
+  if (ev.data?.type === "drama3_asset_replaced") {
+    toast(`素材库的图已替换到资产「${ev.data.name || ""}」`);
+    if (STATE.current) loadProject(STATE.current.name, true, STATE.post);
+  }
   // 技能建完工作流：只把当前项目切过去（面板没开时外面根本不会发这条）
   if (ev.data?.type === "drama3-set-project" && ev.data.project) switchToProject(ev.data.project);
 });

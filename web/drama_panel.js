@@ -263,7 +263,66 @@ window.addEventListener("message", (ev) => {
     localStorage.setItem(STORE_KEY, data.project);
   }
   if (data.type === "drama3-close") closePanel();
+  // 素材库 iframe 的关闭请求 / 替换完成回执
+  if (data.type === "drama3-close-library") closeLibrary();
+  if (data.type === "drama3_asset_replaced") postToFrame(data);
 });
+
+/* ───────────── 素材库：也内嵌在 ComfyUI 里（不再弹浏览器窗口） ─────────────
+ * 短剧面板资产卡的「打开素材库」、多图载入节点的「素材库」都调用
+ * window.__drama3_openLibrary(url)，由这里统一开一个覆盖在画布上的 iframe。
+ * 素材库页面自己会判断 window.parent 有 __drama3_closeLibrary → 内嵌模式。
+ */
+
+let libOverlay = null;
+let libFrame = null;
+
+function buildLibraryOverlay() {
+  libOverlay = document.createElement("div");
+  libOverlay.id = "drama3-lib-overlay";
+  libOverlay.style.cssText = [
+    "position:fixed", "inset:0", "z-index:2147483001",
+    "background:rgba(16,20,26,.55)", "backdrop-filter:blur(6px)",
+    "display:none", "padding:14px", "box-sizing:border-box",
+  ].join(";");
+
+  libFrame = document.createElement("iframe");
+  libFrame.setAttribute("allow", "clipboard-write");
+  libFrame.style.cssText = [
+    "width:100%", "height:100%", "border:0", "border-radius:12px",
+    "background:#151a21", "display:block", "box-shadow:0 28px 90px rgba(0,0,0,.5)",
+  ].join(";");
+
+  libOverlay.appendChild(libFrame);
+  // 点四周留白处关闭（点素材库页面内部不关）
+  libOverlay.addEventListener("mousedown", (ev) => {
+    if (ev.target === libOverlay) closeLibrary();
+  });
+  document.body.appendChild(libOverlay);
+}
+
+function openLibrary(url) {
+  if (!libOverlay) buildLibraryOverlay();
+  const target = url || "/drama3/library";
+  if (libFrame.dataset.url !== target) {
+    libFrame.dataset.url = target;
+    libFrame.src = target;
+  } else {
+    try { libFrame.contentWindow.postMessage({ type: "drama3-refresh" }, "*"); } catch (e) {}
+    // 同一个地址再打开：重新 load 一遍，确保看到最新素材
+    libFrame.contentWindow.location.reload();
+  }
+  libOverlay.style.display = "block";
+}
+
+function closeLibrary() {
+  if (libOverlay) libOverlay.style.display = "none";
+}
+
+// 给 iframe 内部（短剧面板）和节点前端直接调用
+window.__drama3_openLibrary = openLibrary;
+window.__drama3_closeLibrary = closeLibrary;
+
 
 function makeButton() {
   const btn = document.createElement("button");

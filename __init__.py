@@ -22,6 +22,7 @@ import json
 import os
 import re
 import time
+import shutil
 import mimetypes
 
 from urllib.parse import quote
@@ -37,6 +38,14 @@ NODE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEB_DIRECTORY = "./web"
 
 DEFAULT_ROOT = os.path.join(BASE, "output")      # 项目就在 ComfyUI 的 output/<剧名>
+LIB_DIR = os.path.join(DEFAULT_ROOT, "_短剧素材库")   # 素材库：人物/场景/道具/其他
+# 多图载入节点「点 + 上传」的落点：只是给节点自己传下游用的临时图，
+# **不进素材库**（用户 2026-12-06 明确要求：节点加载的图不要污染分类）
+DRMI_DIR = os.path.join(DEFAULT_ROOT, "_多图载入上传")
+DEFAULT_CATS = ("人物", "场景", "道具", "其他")
+# 资产类型 → 素材库分类：定死，从资产入库时不认前端传的分类，
+# 人物一定进「人物」、场景进「场景」、道具进「道具」，剩下的一律「其他」
+LIB_CAT_BY_KIND = {"character": "人物", "scene": "场景", "prop": "道具"}
 
 KIND_LABEL = {"character": "人物", "scene": "场景", "prop": "物品"}
 
@@ -524,6 +533,72 @@ def find_project(name: str) -> str:
         if os.path.isdir(p) and _is_project(p):
             return p
     raise FileNotFoundError(f"没找到短剧项目「{safe}」")
+
+
+def _library_root() -> str:
+    """素材库根目录，首次访问时自动建出来。"""
+    os.makedirs(LIB_DIR, exist_ok=True)
+    return LIB_DIR
+
+
+def _library_categories() -> list:
+    cats = list(DEFAULT_CATS)
+    meta = os.path.join(LIB_DIR, "categories.json")
+    if os.path.isfile(meta):
+        try:
+            with open(meta, encoding="utf-8") as fh:
+                for c in (json.load(fh).get("categories") or []):
+                    if isinstance(c, str) and c and c not in cats:
+                        cats.append(c)
+        except Exception:
+            pass
+    return cats
+
+
+def _library_file(rel: str) -> str:
+    """素材库相对路径（分类/文件名）→ 绝对路径，越界直接拒。"""
+    path = _safe_child(_library_root(), rel)
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"素材不在：{rel}")
+    return path
+
+
+def _drmi_file(rel: str) -> str:
+    """多图载入节点的图片路径 → 绝对路径。
+
+    按顺序找三处，返回第一个存在的：
+      1. `_多图载入上传/`  —— 节点上「+」本地上传的
+      2. `_短剧素材库/`    —— 素材库页挑过来的（`人物/xxx.png`）
+      3. `output/` 根       —— 技能建图时直接写项目资产图（`<剧名>/资产图/xxx.png`）
+    前两处是相对各自目录的相对路径，第三处是相对 output 的路径，都做越界检查。
+    """
+    rel = (rel or "").replace("\\", "/").lstrip("/")
+    if not rel:
+        raise FileNotFoundError("没给图片路径")
+    for base in (DRMI_DIR, LIB_DIR, DEFAULT_ROOT):
+        try:
+            p = _safe_child(base, rel)
+        except Exception:  # noqa: BLE001
+            continue
+        if os.path.isfile(p):
+            return p
+    raise FileNotFoundError(f"图不在（上传目录 / 素材库 / output 项目里都没有）：{rel}")
+
+
+def _same_bytes(a: str, b: str) -> bool:
+    """两张图内容是否完全一样（素材库去重用，只看大小 + 分块对比）。"""
+    try:
+        if os.path.getsize(a) != os.path.getsize(b):
+            return False
+        with open(a, "rb") as f1, open(b, "rb") as f2:
+            while True:
+                c1, c2 = f1.read(1 << 16), f2.read(1 << 16)
+                if c1 != c2:
+                    return False
+                if not c1:
+                    return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _media_url(project: str, rel: str) -> str:
@@ -1331,6 +1406,314 @@ async def _api_focus(request):
     return web.json_response({"ok": sent, "project": os.path.basename(pdir), "opened": False})
 
 
+# --------------------------------------------------------------------------- #
+# 素材库：独立页面 + 上传 / 分类 / 列表 / 图片
+# --------------------------------------------------------------------------- #
+@routes.get("/drama3/library")
+async def _library_page(request):
+    path = os.path.join(NODE_DIR, "web", "library.html")
+    return web.FileResponse(path, headers={"Cache-Control": "no-store"})
+
+
+@routes.get("/drama3/api/library")
+async def _api_library_list(request):
+    cats = _library_categories()
+    items = []
+    for cat in cats:
+        d = os.path.join(LIB_DIR, cat)
+        if not os.path.isdir(d):
+            continue
+        for fn in sorted(os.listdir(d)):
+            if os.path.splitext(fn)[1].lower() not in _IMG_EXT:
+                continue
+            p = os.path.join(d, fn)
+            st = os.stat(p)
+            rel = f"{cat}/{fn}"
+            items.append({
+                "rel": rel, "cat": cat, "name": fn,
+                "url": f"/drama3/api/library/media?path={quote(rel)}",
+                "size": st.st_size, "mtime": int(st.st_mtime * 1000),
+            })
+    items.sort(key=lambda x: (cats.index(x["cat"]), x["name"]))
+    return web.json_response({"ok": True, "categories": cats, "items": items})
+
+
+@routes.get("/drama3/api/library/media")
+async def _api_library_media(request):
+    rel = request.query.get("path") or ""
+    try:
+        p = _library_file(rel)
+    except Exception as err:
+        return web.Response(status=404, text=str(err))
+    resp = web.FileResponse(p)
+    ctype, _ = mimetypes.guess_type(p)
+    if ctype:
+        resp.headers["Content-Type"] = ctype
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@routes.post("/drama3/api/multi/upload")
+async def _api_multi_upload(request):
+    """多图载入节点本地上传：只存 `_多图载入上传/`，**不进素材库分类**。
+
+    节点只是把图按顺序喂给下游，上传的图属于这个节点的输入，
+    混进素材库会把「人物/场景/道具」污染成一堆临时图。
+    """
+    reader = await request.multipart()
+    files = []
+    async for part in reader:
+        if part.name == "file":
+            files.append((part.filename or "upload.png", await part.read()))
+    if not files:
+        return web.json_response({"ok": False, "error": "没收到文件"}, status=400)
+    os.makedirs(DRMI_DIR, exist_ok=True)
+
+    out = []
+    for filename, blob in files:
+        stem, ext = os.path.splitext(os.path.basename(filename))
+        ext = (ext or ".png").lower()
+        if ext not in _IMG_EXT:
+            ext = ".png"
+        stem = _clean_token(stem) or f"image{int(time.time() * 1000) % 1000000}"
+        # 同名不覆盖：加 -2 / -3，保持节点里每次上传都是独立的图
+        for i in range(1, 200):
+            name = f"{stem}{ext}" if i == 1 else f"{stem}-{i}{ext}"
+            dest = _safe_child(DRMI_DIR, name)
+            if not os.path.exists(dest):
+                break
+        tmp = dest + ".uploading"
+        with open(tmp, "wb") as fh:
+            fh.write(blob)
+        os.replace(tmp, dest)
+        st = os.stat(dest)
+        out.append({
+            "rel": name, "name": name, "dir": "多图载入上传",
+            "url": f"/drama3/api/multi/media?path={quote(name)}",
+            "size": st.st_size, "mtime": int(st.st_mtime * 1000),
+        })
+    print(f"[drama3][多图载入] 上传 {len(out)} 张 -> {DRMI_DIR}（不进素材库）")
+    return web.json_response({"ok": True, "items": out})
+
+
+@routes.get("/drama3/api/multi/media")
+async def _api_multi_media(request):
+    """多图载入的缩略图：上传目录优先，老路径回落到素材库。"""
+    rel = request.query.get("path") or ""
+    try:
+        p = _drmi_file(rel)
+    except Exception as err:  # noqa: BLE001
+        return web.Response(status=404, text=str(err))
+    resp = web.FileResponse(p)
+    ctype, _ = mimetypes.guess_type(p)
+    if ctype:
+        resp.headers["Content-Type"] = ctype
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@routes.post("/drama3/api/library/upload")
+async def _api_library_upload(request):
+    """上传一张或多张图到素材库分类；返回相对路径供多图载入节点直接用。"""
+    reader = await request.multipart()
+    fields, files = {}, []
+    async for part in reader:
+        if part.name == "file":
+            files.append((part.filename or "upload.png", await part.read()))
+        else:
+            fields[part.name] = await part.text()
+    if not files:
+        return web.json_response({"ok": False, "error": "没收到文件"}, status=400)
+    cat = _clean_token(fields.get("category") or "其他") or "其他"
+    cats = _library_categories()
+    if cat not in cats:                       # 新分类直接从上传入口建
+        cats.append(cat)
+        try:
+            with open(os.path.join(LIB_DIR, "categories.json"), "w", encoding="utf-8") as fh:
+                json.dump({"categories": cats}, fh, ensure_ascii=False, indent=1)
+        except Exception:
+            pass
+    folder = os.path.join(_library_root(), cat)
+    os.makedirs(folder, exist_ok=True)
+    out = []
+    for filename, blob in files:
+        stem, ext = os.path.splitext(os.path.basename(filename))
+        ext = (ext or ".png").lower()
+        if ext not in _IMG_EXT:
+            ext = ".png"
+        stem = _clean_token(stem) or f"image{int(time.time() * 1000) % 100000000}"
+        rel = f"{cat}/{stem}{ext}"
+        dest = _safe_child(LIB_DIR, rel)
+        tmp = dest + ".uploading"
+        with open(tmp, "wb") as fh:
+            fh.write(blob)
+        os.replace(tmp, dest)
+        st = os.stat(dest)
+        out.append({"rel": rel, "cat": cat, "name": os.path.basename(dest),
+                    "url": f"/drama3/api/library/media?path={quote(rel)}",
+                    "size": st.st_size, "mtime": int(st.st_mtime * 1000)})
+    return web.json_response({"ok": True, "category": cat, "items": out})
+
+
+@routes.post("/drama3/api/library/add")
+async def _api_library_add(request):
+    """短剧资产 → 素材库（服务端直接拷文件，不走浏览器上传）。
+
+    前端会弹「加入素材库」对话框：分类默认按资产类型选（人物/场景/道具），
+    用户可以手动换分类、改素材名；重名时拿 overwrite=1 才允许覆盖。
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    project = (body.get("project") or body.get("name") or "").strip()
+    aid = str(body.get("id") or "")
+    aname = (body.get("name") or "").strip()
+    kind = (body.get("kind") or "").strip()
+    rel = (body.get("rel") or "").replace("\\", "/")
+    # 对话框传的：分类（可手改）、素材名（可手改）、是否覆盖重名
+    want_cat = _clean_token(body.get("category") or "")
+    want_name = _clean_token(body.get("filename") or "")
+    overwrite = str(body.get("overwrite") or "").strip().lower() in ("1", "true", "yes", "on")
+
+    try:
+        pdir = find_project(project)
+    except Exception as err:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": str(err)}, status=404)
+
+    # 以 board 里的资产记录为准；客户端传的 kind / rel 只当兜底
+    hit = None
+    try:
+        for no in (list_posts(pdir) or [1]):
+            paths = PostPaths(pdir, post_name(no))
+            bd = _read_board_safe(paths.board)
+            for a in (bd.get("assets") or []):
+                if (aid and str(a.get("id")) == aid) or (not aid and aname and a.get("name") == aname):
+                    hit = a
+                    break
+            if hit:
+                break
+    except Exception as err:  # noqa: BLE001
+        print(f"[drama3][素材库] 读 board 失败：{err}")
+    if hit:
+        kind = hit.get("kind") or kind
+        aname = hit.get("name") or aname
+        rel = (hit.get("file") or rel).replace("\\", "/")
+
+    if not rel and aname:
+        rel = f"资产图/{aname}.png"
+    if not rel:
+        return web.json_response({"ok": False, "error": "没给资产图路径"}, status=400)
+    try:
+        src = _safe_child(pdir, rel)
+    except Exception as err:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": str(err)}, status=400)
+    if not os.path.isfile(src):
+        return web.json_response({"ok": False, "error": f"资产图还没生成：{rel}"}, status=404)
+
+    # 分类：对话框手选优先；没传就按资产类型自动定（人物/场景/道具，其余→其他）
+    cat = want_cat or LIB_CAT_BY_KIND.get(kind, "其他")
+    if cat not in _library_categories():          # 兜底：分类目录 + 记录都补上
+        cats = _library_categories() + [cat]
+        try:
+            with open(os.path.join(LIB_DIR, "categories.json"), "w", encoding="utf-8") as fh:
+                json.dump({"categories": cats}, fh, ensure_ascii=False, indent=1)
+        except Exception:
+            pass
+    folder = os.path.join(_library_root(), cat)
+    os.makedirs(folder, exist_ok=True)
+
+    stem = _clean_token(want_name or aname or os.path.splitext(os.path.basename(rel))[0]) or "asset"
+    ext = os.path.splitext(rel)[1].lower()
+    if ext not in _IMG_EXT:
+        ext = ".png"
+    # 对话框里用户可能连后缀一起写，按源图后缀收口，别存成 姓名.png.png
+    for e in _IMG_EXT:
+        if stem.lower().endswith(e):
+            stem = stem[: -len(e)].strip(" .")
+            break
+    if not stem:
+        stem = "asset"
+
+    if want_name:
+        # 对话框路径：名字用户定死，重名不自动改名 —— 同图直接复用，不同图必须 overwrite
+        name = f"{stem}{ext}"
+        lib_rel = f"{cat}/{name}"
+        dest = _safe_child(folder, name)
+        existed = False
+        if os.path.isfile(dest):
+            if _same_bytes(src, dest):
+                existed = True
+            elif not overwrite:
+                return web.json_response({
+                    "ok": False, "code": "exists", "error": "该分类下已有同名素材",
+                    "category": cat, "name": name, "rel": lib_rel,
+                }, status=409)
+    else:
+        # 老路径（后端自动定名）：同名同内容复用，同名不同内容加 -2 / -3，不覆盖
+        lib_rel, dest, existed = "", "", False
+        for i in range(1, 100):
+            name = f"{stem}{ext}" if i == 1 else f"{stem}-{i}{ext}"
+            dest = _safe_child(folder, name)
+            lib_rel = f"{cat}/{name}"
+            if not os.path.exists(dest):
+                break
+            if _same_bytes(src, dest):
+                existed = True
+                break
+
+    replaced = (not existed) and os.path.isfile(dest)
+    if not existed:
+        tmp = dest + ".copying"
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dest)
+    st = os.stat(dest)
+    item = {"rel": lib_rel, "cat": cat, "name": os.path.basename(dest),
+            "url": f"/drama3/api/library/media?path={quote(lib_rel)}",
+            "size": st.st_size, "mtime": int(st.st_mtime * 1000)}
+    print(f"[drama3][素材库] 资产入库 kind={kind} -> {cat} {lib_rel} "
+          f"({'已存在同图' if existed else ('已替换' if replaced else '已拷贝')})")
+    return web.json_response({"ok": True, "category": cat, "kind": kind,
+                              "reused": existed, "replaced": replaced, "item": item})
+
+
+@routes.post("/drama3/api/library/category")
+async def _api_library_category(request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    name = _clean_token(body.get("name") or "")
+    if not name:
+        return web.json_response({"ok": False, "error": "分类名留空"}, status=400)
+    cats = _library_categories()
+    if name not in cats:
+        cats.append(name)
+        try:
+            with open(os.path.join(LIB_DIR, "categories.json"), "w", encoding="utf-8") as fh:
+                json.dump({"categories": cats}, fh, ensure_ascii=False, indent=1)
+        except Exception as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=500)
+    os.makedirs(os.path.join(_library_root(), name), exist_ok=True)
+    return web.json_response({"ok": True, "categories": cats})
+
+
+@routes.post("/drama3/api/library/delete")
+async def _api_library_delete(request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    rel = body.get("rel") or ""
+    try:
+        p = _safe_child(_library_root(), rel)
+    except Exception as err:
+        return web.json_response({"ok": False, "error": str(err)}, status=400)
+    if os.path.isfile(p):
+        os.remove(p)
+    return web.json_response({"ok": True})
+
+
 @routes.get("/drama3/ui")
 async def _ui(request):
     path = os.path.join(NODE_DIR, "web", "panel.html")
@@ -1663,6 +2046,94 @@ class DramaLoadAssetImage:
         }
 
 
+class DramaMultiImageLoader:
+    """多图载入：最多 9 张参考图，输出 9 个 IMAGE 口（顺序 = 界面上的排列顺序）。
+
+    图片路径由前端写进 images widget（JSON 数组）：
+      · 节点上「+」本地上传的 → `output/_多图载入上传/<文件名>`（不进素材库）
+      · 素材库页挑过来的     → `人物/xxx.png` 这类素材库相对路径
+      · 技能建的短剧画布     → `<剧名>/资产图/xxx.png`（相对 output，直接读项目资产图）
+    缩放 0 = 不缩放、1 ≈ 100 万像素；对齐 32 = 宽高向下压到 32 的倍数。
+    """
+    MAX_IMAGES = 9
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "images": ("STRING", {"default": "[]", "multiline": False,
+                                      "tooltip": "图片路径的 JSON 数组（节点界面上传的 / 素材库挑的），由界面自动填"}),
+                "scale": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 20.0, "step": 0.1,
+                                    "tooltip": "0 = 不缩放；1 = 缩放到约 100 万像素"}),
+                "align": ("INT", {"default": 32, "min": 1, "max": 256, "step": 1,
+                                  "tooltip": "宽高对齐到该倍数，32 = 32 的倍数"}),
+            }
+        }
+
+    RETURN_TYPES = ("IMAGE",) * MAX_IMAGES
+    RETURN_NAMES = tuple(f"image{i + 1}" for i in range(9))   # 类体内推导式看不到类变量，写死 9
+    FUNCTION = "run"
+    CATEGORY = "🎬 短剧"
+    DESCRIPTION = "多图载入：每行 4 个缩略图，9 个图像输出，支持缩放与对齐"
+
+    @classmethod
+    def IS_CHANGED(cls, images="[]", scale=0.0, align=32, **kwargs):
+        sig = [scale, align]
+        try:
+            rels = json.loads(images) if isinstance(images, str) else (images or [])
+            for rel in rels:
+                st = os.stat(_drmi_file(str(rel)))
+                sig.append(f"{rel}|{st.st_mtime_ns}|{st.st_size}")
+        except Exception as err:
+            sig.append(f"err:{err}")
+        return "|".join(map(str, sig))
+
+    @staticmethod
+    def _fit(image, scale: float, align: int):
+        if scale <= 0 and align <= 1:
+            return image
+        import torch.nn.functional as F
+        _, h, w, _ = image.shape
+        nw, nh = w, h
+        if scale > 0:
+            ratio = (float(scale) * 1_000_000.0 / max(1, w * h)) ** 0.5
+            nw = max(1, int(round(w * ratio)))
+            nh = max(1, int(round(h * ratio)))
+        if align > 1:
+            nw = max(align, (nw // align) * align)
+            nh = max(align, (nh // align) * align)
+        if (nw, nh) == (w, h):
+            return image
+        x = image.permute(0, 3, 1, 2)
+        x = F.interpolate(x, size=(nh, nw), mode="bilinear", align_corners=False)
+        return x.permute(0, 2, 3, 1)
+
+    def run(self, images="[]", scale=0.0, align=32):
+        try:
+            rels = json.loads(images) if isinstance(images, str) else list(images or [])
+        except Exception:
+            rels = []
+        if not isinstance(rels, list):
+            rels = []
+        loaded = []
+        for rel in rels[: self.MAX_IMAGES]:
+            try:
+                image, _mask = _load_image_tensor(_drmi_file(str(rel)))
+            except Exception as err:
+                print(f"[短剧] 多图载入跳过 {rel!r}：{err}")
+                continue
+            loaded.append(self._fit(image, float(scale), int(align)))
+        if loaded:
+            while len(loaded) < self.MAX_IMAGES:
+                loaded.append(loaded[0])      # 不足 9 张用第一张补，端口都有合法 tensor
+        else:
+            import torch
+            blank = torch.zeros((1, 64, 64, 3), dtype=torch.float32)
+            loaded = [blank] * self.MAX_IMAGES
+        print(f"[短剧] 多图载入 {len(rels)} 张 -> 9 个输出，scale={scale} align={align}")
+        return tuple(loaded[: self.MAX_IMAGES])
+
+
 class DramaSaveVideo:
     """把视频存进 output/<剧名>/视频/<名字>.mp4，并让节点一直显示这段视频。
 
@@ -1760,6 +2231,7 @@ NODE_CLASS_MAPPINGS = {
     "Drama3Panel": Drama3PanelNode,
     "DramaLoadAssetImage": DramaLoadAssetImage,
     "DramaSaveVideo": DramaSaveVideo,
+    "DramaMultiImageLoader": DramaMultiImageLoader,
     **_av_io.NODE_CLASS_MAPPINGS,
 }
 
@@ -1767,6 +2239,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "Drama3Panel": "🎬 短剧面板",
     "DramaLoadAssetImage": "🎬 资产图加载",
     "DramaSaveVideo": "🎬 视频保存",
+    "DramaMultiImageLoader": "🎬 多图载入",
     **_av_io.NODE_DISPLAY_NAME_MAPPINGS,
 }
 

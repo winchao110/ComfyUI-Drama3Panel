@@ -38,8 +38,357 @@ function injectStyle() {
   .dr-up:hover{background:#252b3d;border-color:#45506b;color:#eaf0ff}
   .dr-up.busy{color:#e8b46a;border-color:#5a4a2a;background:#241f16;cursor:default}
   .dr-up input{display:none}
+  .drmi{width:100%;height:100%;box-sizing:border-box;display:flex;flex-direction:column;gap:5px;
+    padding:5px;background:#141419;border-radius:6px;overflow:hidden}
+  .drmi-hd{display:flex;align-items:center;gap:6px;flex:0 0 auto;font-family:inherit}
+  .drmi-count{color:#7aa2f7;font-size:11px;white-space:nowrap}
+  .drmi-hint{color:#8b93a1;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .drmi-btns{display:flex;gap:4px;margin-left:auto;flex:0 0 auto}
+  .drmi-btn{height:22px;padding:0 7px;border:1px solid #2c3140;border-radius:5px;background:#1d2130;
+    color:#c8cedb;font-size:10.5px;font-family:inherit;cursor:pointer;white-space:nowrap}
+  .drmi-btn:hover{background:#2a3042;border-color:#4a5570;color:#eaf0ff}
+  .drmi-btn.lib{border-color:#5a4a2a;background:#2a2318;color:#e8b46a}
+  .drmi-btn.lib:hover{background:#382c1b;color:#ffd08a}
+  .drmi-btn.on{border-color:#2f6b46;color:#6fd69a}
+  .drmi-btn.on::before{content:"● ";font-size:9px}
+  .drmi-grid{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:repeat(4,1fr);
+    grid-auto-rows:1fr;gap:4px;overflow:hidden}
+  .drmi-cell{position:relative;background:#0d0d10;border:1px solid #2c3140;border-radius:4px;
+    overflow:hidden;cursor:pointer;min-height:44px;touch-action:none;
+    -webkit-user-select:none;user-select:none}
+  .drmi-cell:hover{border-color:#5b8cff}
+  /* contain：整张图完整显示在格里，不被裁切 */
+  .drmi-cell img{width:100%;height:100%;object-fit:contain;display:block;background:#0d0d10;
+    pointer-events:none;-webkit-user-drag:none}
+  .drmi-cell.filled{cursor:grab}
+  .drmi-cell.dragging{opacity:.35;border-color:#5b8cff;border-style:dashed}
+  .drmi-cell.drop-target{border-color:#6fd69a;border-style:dashed;box-shadow:inset 0 0 0 1px #6fd69a}
+  .drmi-cell.empty{display:flex;align-items:center;justify-content:center;color:#5a6270;
+    font-size:20px;line-height:1}
+  .drmi-cell.empty:hover{color:#8fa6d8;background:#12151c}
+  .drmi-cell .x{position:absolute;top:1px;right:4px;color:#ff8b8b;font-size:13px;display:none;
+    text-shadow:0 0 3px #000;cursor:pointer}
+  .drmi-cell:hover .x{display:block}
+  .drmi-foot{flex:0 0 auto;font-size:10px;color:#6f7885;text-align:right;min-height:12px}
   `;
   document.head.appendChild(st);
+}
+
+// ---------------------------------------------------------------- 多图载入
+const DRMI_MAX = 9;
+
+function mriState(node) {
+  if (!node.__drmi) node.__drmi = { items: [], autoLink: true };
+  return node.__drmi;
+}
+
+function mriSync(node, silent) {
+  const st = mriState(node);
+  const w = (node.widgets || []).find((x) => x.name === "images");
+  if (w) w.value = JSON.stringify(st.items);
+  paintMulti(node);
+  node.setDirtyCanvas?.(true, true);
+  if (!silent && st.autoLink) mriAutoLink(node);
+}
+
+// 把输出 0 已有的下游连线复制到新加的输出口，避免加图后还要手连一遍
+function mriAutoLink(node) {
+  try {
+    const first = (node.outputs?.[0]?.links || [])[0];
+    if (!first) return;
+    const link = app.graph.links[first];
+    if (!link) return;
+    const target = app.graph.getNodeById(link.target_id);
+    if (!target) return;
+    const st = mriState(node);
+    for (let i = 0; i < st.items.length && i < DRMI_MAX; i++) {
+      if ((node.outputs?.[i]?.links || []).length) continue;
+      node.connect(i, target, link.target_slot);
+    }
+  } catch (e) {
+    console.warn("[多图载入] 自动连线跳过", e);
+  }
+}
+
+// 指针位置落在哪个格子上（含缝隙就近吸附，返回格索引；离太远返回 null）
+function mriCellAt(box, x, y) {
+  const cells = Array.from(box.grid.children);
+  for (let i = 0; i < cells.length; i++) {
+    const r = cells[i].getBoundingClientRect();
+    if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return i;
+  }
+  let best = null, bestD = Infinity;
+  cells.forEach((c, i) => {
+    const r = c.getBoundingClientRect();
+    const dx = Math.max(r.left - x, 0, x - r.right);
+    const dy = Math.max(r.top - y, 0, y - r.bottom);
+    const d = Math.hypot(dx, dy);
+    if (d < bestD) { bestD = d; best = i; }
+  });
+  return bestD <= 28 ? best : null;
+}
+
+// 按住缩略图拖动改顺序：移动超过 4px 才进入拖拽，松手时按落点 splice 重排
+function mriDragSort(node, ev, from) {
+  const box = node.__drmi?.box;
+  if (!box) return;
+  const st = mriState(node);
+  const x0 = ev.clientX, y0 = ev.clientY;
+  let active = false, ghost = null;
+
+  const cellsOf = () => Array.from(box.grid.children);
+
+  const onMove = (e) => {
+    if (!active) {
+      if (Math.hypot(e.clientX - x0, e.clientY - y0) < 4) return;
+      active = true;
+      st.dragging = true;
+      ghost = cellsOf()[from];
+      ghost?.classList.add("dragging");
+      console.log(`[多图载入] 开始拖拽第 ${from + 1} 格`);
+    }
+    e.preventDefault();
+    const to = mriCellAt(box, e.clientX, e.clientY);
+    cellsOf().forEach((c, i) => c.classList.toggle("drop-target", to !== null && i === to && i !== from));
+  };
+
+  const onUp = (e) => {
+    // pointer 与 mouse 两套都摘掉，避免残留监听
+    document.removeEventListener("pointermove", onMove);
+    document.removeEventListener("pointerup", onUp);
+    document.removeEventListener("pointercancel", onUp);
+    document.removeEventListener("mousemove", onMove);
+    document.removeEventListener("mouseup", onUp);
+    cellsOf().forEach((c) => c.classList.remove("dragging", "drop-target"));
+    if (!active) { st.dragging = false; return; }   // 没动过，交给正常点击逻辑
+    const to = mriCellAt(box, e.clientX, e.clientY);
+    st.dragging = false;
+    if (to === null || to === from) { paintMulti(node); return; }
+    const moved = st.items[from];
+    if (moved === undefined) { paintMulti(node); return; }
+    st.items.splice(from, 1);
+    st.items.splice(Math.min(to, st.items.length), 0, moved);
+    st.items = st.items.slice(0, DRMI_MAX);
+    mriSync(node);
+    console.log(`[多图载入] 拖拽排序 ${from + 1} -> ${to + 1}，当前顺序=${JSON.stringify(st.items)}`);
+  };
+
+  // 有些环境（含 CDP 驱动的截图/自动化）只发 pointerdown，后续是 mouse 事件，
+  // 所以两套都监听；onMove/onUp 都是幂等的，重复进来不会出错。
+  document.addEventListener("pointermove", onMove);
+  document.addEventListener("pointerup", onUp);
+  document.addEventListener("pointercancel", onUp);
+  document.addEventListener("mousemove", onMove);
+  document.addEventListener("mouseup", onUp);
+}
+
+function paintMulti(node) {
+  const d = node.__drmi?.box;
+  if (!d) return;
+  const st = mriState(node);
+  const n = st.items.length;
+  d.count.textContent = `参考图 ${n}/${DRMI_MAX}`;
+  d.hint.textContent = n === 0
+    ? "还没有图片，点下面的框或把图片拖进来"
+    : (n >= DRMI_MAX ? "已满 9 张，删掉一张才能再加"
+                     : "拖动缩略图可调整顺序，点右上角 × 删除");
+  d.link.textContent = st.autoLink ? "关闭自动连线" : "开启自动连线";
+  d.link.classList.toggle("on", !!st.autoLink);
+  d.grid.innerHTML = "";
+
+  // 渐进显示：0 张 -> 1 个空框；每加 1 张多 1 个空框；满 9 张就不再多画格子
+  const cells = Math.min(DRMI_MAX, n + 1);
+  for (let i = 0; i < cells; i++) {
+    const cell = document.createElement("div");
+    cell.className = "drmi-cell";
+    const rel = st.items[i];
+    if (rel) {
+      cell.classList.add("filled");
+      const img = document.createElement("img");
+      img.src = "/drama3/api/multi/media?path=" + encodeURIComponent(rel) + "&t=" + Date.now();
+      img.draggable = false;
+      cell.appendChild(img);
+      cell.title = rel + "（拖动可调整顺序，点右上角 × 删除）";
+
+      const x = document.createElement("span");
+      x.className = "x";
+      x.textContent = "×";
+      x.title = "从节点里移除";
+      x.addEventListener("pointerdown", (e) => e.stopPropagation());
+      x.addEventListener("click", (e) => {
+        e.stopPropagation();
+        st.items.splice(i, 1);
+        mriSync(node);
+        console.log(`[多图载入] 删除第 ${i + 1} 张，剩 ${st.items.length} 张`);
+      });
+      cell.appendChild(x);
+
+      cell.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        mriDragSort(node, e, i);
+      });
+    } else {
+      cell.classList.add("empty");
+      cell.textContent = "+";
+      cell.title = "点击添加图片";
+      cell.addEventListener("click", () => d.file.click());
+    }
+    d.grid.appendChild(cell);
+  }
+}
+async function mriUpload(node, files) {
+  if (!files || !files.length) return;
+  const fd = new FormData();
+  // 只进节点自己的上传目录（_多图载入上传），**不写素材库分类**
+  for (const f of files) fd.append("file", f, f.name || "upload.png");
+  // 进度提示放左上角计数上，别去改「素材库」按钮的文字（那个按钮是开素材库页的）
+  const cnt = mriState(node).box?.count;
+  const oldCnt = cnt?.textContent;
+  if (cnt) cnt.textContent = "上传中…";
+  try {
+    const r = await fetch("/drama3/api/multi/upload", { method: "POST", body: fd })
+      .then((x) => x.json()).catch(() => null);
+    if (!r?.ok) throw new Error(r?.error || "上传失败");
+    const st = mriState(node);
+    const room = DRMI_MAX - st.items.length;
+    if (room <= 0) return;
+    st.items = st.items.concat(r.items.slice(0, room).map((it) => it.rel));
+    mriSync(node);
+    console.log(`[多图载入] 添加 ${Math.min(r.items.length, room)} 张 -> ${st.items.length}/${DRMI_MAX}`);
+  } catch (err) {
+    console.warn("[多图载入] 上传失败", err);
+    window.alert("图片上传失败：" + (err?.message || err));
+  } finally {
+    if (cnt) cnt.textContent = oldCnt || "";
+  }
+}
+
+function buildMultiImageBox(node) {
+  const box = document.createElement("div");
+  box.className = "drmi";
+
+  const hd = document.createElement("div");
+  hd.className = "drmi-hd";
+  const count = document.createElement("span");
+  count.className = "drmi-count";
+  const hint = document.createElement("span");
+  hint.className = "drmi-hint";
+  const btns = document.createElement("div");
+  btns.className = "drmi-btns";
+
+  const lib = document.createElement("button");
+  lib.className = "drmi-btn lib";
+  lib.type = "button";
+  lib.textContent = "素材库";
+  lib.title = "打开素材库，挑人物 / 场景 / 道具加到这个节点";
+
+  const link = document.createElement("button");
+  link.className = "drmi-btn on";
+  link.type = "button";
+  link.textContent = "关闭自动连线";
+
+  const clear = document.createElement("button");
+  clear.className = "drmi-btn";
+  clear.type = "button";
+  clear.textContent = "清空";
+
+  btns.append(lib, link, clear);
+  hd.append(count, hint, btns);
+
+  const grid = document.createElement("div");
+  grid.className = "drmi-grid";
+  const foot = document.createElement("div");
+  foot.className = "drmi-foot";
+  foot.textContent = "9 个图像输出 · 缩放 0=原图 / 1=1MP · 对齐 32";
+
+  const file = document.createElement("input");
+  file.type = "file";
+  file.accept = "image/*";
+  file.multiple = true;
+  file.style.display = "none";
+  file.addEventListener("change", () => {
+    mriUpload(node, Array.from(file.files || []));
+    file.value = "";
+  });
+
+  const st = mriState(node);
+  st.box = { count, hint, lib, link, grid, file };
+
+  for (const el of [lib, link, clear]) {
+    el.addEventListener("pointerdown", (e) => e.stopPropagation());
+    el.addEventListener("click", (e) => e.stopPropagation());
+  }
+  lib.addEventListener("click", () => {
+    window.__drama3PickerTarget = node;
+    // 素材库现在内嵌在 ComfyUI 里（父页扩展提供打开函数），没有就退回弹窗
+    const fn = window.__drama3_openLibrary;
+    if (typeof fn === "function") fn("/drama3/library");
+    else window.open("/drama3/library", "drama3_library", "width=1180,height=820");
+  });
+  link.addEventListener("click", () => {
+    st.autoLink = !st.autoLink;
+    paintMulti(node);
+  });
+  clear.addEventListener("click", () => {
+    st.items = [];
+    mriSync(node, true);
+  });
+
+  box.addEventListener("dragover", (e) => { e.preventDefault(); e.stopPropagation(); });
+  box.addEventListener("drop", (e) => {
+    e.preventDefault(); e.stopPropagation();
+    mriUpload(node, Array.from(e.dataTransfer?.files || []));
+  });
+
+  box.append(hd, grid, foot, file);
+  const dw = addDomWidget(node, "drmi_ui", box, 250);
+
+  /* 新版节点内部是 CSS grid（col-span-2 grid-cols-subgrid）：9 个输出端口各占一行，
+     会把 DOM 区整块挤到端口下方，节点头上留一大片空。
+     这里做两件事把图格区顶回标题下、和端口并排：
+       1. 负 margin-top 抵掉端口区高度；
+       2. 宽度收窄到「节点宽 - 端口列」，不遮住右侧 image1…image9；
+       3. 高度跟着 widget 分配到的空间走（Vue 给的行高不会自己变）。 */
+  const host = box.parentElement;
+  let lastKey = "";
+  const syncLayout = () => {
+    const hostNow = box.parentElement || host;
+    if (!hostNow || !node.size) return;
+    const hh = Math.round(dw.computedHeight || 250);
+    const off = Math.max(0, Math.round((dw.y || 0) - 34));
+    const ww = Math.max(200, Math.round(node.size[0] - 96));
+    const key = `${hh}|${off}|${ww}`;
+    if (key === lastKey) return;
+    lastKey = key;
+    hostNow.style.height = `${hh}px`;
+    if (off > 0) hostNow.style.marginTop = `-${off}px`;
+    hostNow.style.width = `${ww}px`;
+    dbgMulti(`布局同步 高度=${hh} 上移=${off} 宽=${ww}`);
+  };
+  const dbgMulti = (msg) => console.log(`[多图载入] ${msg}`);
+  setTimeout(syncLayout, 60);
+  setTimeout(syncLayout, 300);
+
+  const origResize = node.onResize;
+  node.onResize = function (size) {
+    origResize?.apply(this, arguments);
+    setTimeout(syncLayout, 0);
+  };
+  const origDraw = node.onDrawForeground;
+  node.onDrawForeground = function (ctx) {
+    origDraw?.apply(this, arguments);
+    if (!this.flags?.collapsed) syncLayout();
+  };
+  // DOM 区必须排在「缩放 / align」这两个原生参数之前：
+  // 否则它会被布局挤到节点最底部，缩略图跑到参数下面还溢出到节点外。
+  const ws = node.widgets || [];
+  const at = ws.indexOf(dw);
+  if (at >= 0) {
+    ws.splice(at, 1);
+    const before = ws.findIndex((x) => x.name === "scale");
+    ws.splice(before < 0 ? ws.length : before, 0, dw);
+  }
+  paintMulti(node);
 }
 
 function widgetValue(node, name) {
@@ -381,14 +730,50 @@ app.registerExtension({
   },
   async beforeRegisterNodeDef(nodeType, nodeData) {
     const type = nodeData?.name;
-    if (type !== "DramaLoadAssetImage" && type !== "DramaSaveVideo") return;
+    if (type !== "DramaLoadAssetImage" && type !== "DramaSaveVideo" && type !== "DramaMultiImageLoader") return;
 
     const onCreated = nodeType.prototype.onNodeCreated;
     nodeType.prototype.onNodeCreated = function () {
       const r = onCreated?.apply(this, arguments);
       const node = this;
 
-      if (type === "DramaLoadAssetImage") {
+      if (type === "DramaMultiImageLoader") {
+        buildMultiImageBox(node);
+        node.setSize?.([430, 372]);   // 标题 + 图格区(250) + 缩放/align 两行
+        const iw = (node.widgets || []).find((x) => x.name === "images");
+        if (iw) {
+          iw.hidden = true;   // 只标记隐藏，别调 node.hideWidget —— 新版会把参数转成输入槽，节点上多出一个「图片」口
+          // 新版前端布局只认 _visibility（visibility 是只读 getter，不能赋值）：
+          // 只设 hidden 时这个隐藏输入框仍会在画布上占一整行，把图格区挤到节点下半截。
+          try {
+            const v = iw._visibility;
+            if (v) {
+              v.suppression.byExtension = true;
+              v.suppression.byConnection = true;
+              // 三个面全关：canvas 是画布、vueNode 是新版节点面板、panel 是侧栏面板
+              v.surfaces.canvas = "never";
+              v.surfaces.vueNode = "never";
+              v.surfaces.panel = "never";
+            }
+          } catch (e) { /* 老前端没有 _visibility，hidden 已够 */ }
+          // 新版给每个参数都建了一个输入槽，删掉这个才不会有「图片 ○」挂在节点上；
+          // widget 本身保留，值照样按 widgets_values 序列化、随提示词提交。
+          const dropSlot = () => {
+            const at = (node.inputs || []).findIndex((x) => x && x.name === "images");
+            if (at >= 0) {
+              try { node.removeInput(at); } catch (e) { /* 有的版本没有 removeInput */ }
+            }
+          };
+          dropSlot();
+          setTimeout(dropSlot, 120);
+        }
+        setTimeout(() => {
+          try {
+            const arr = JSON.parse(iw?.value || "[]");
+            if (Array.isArray(arr)) { mriState(node).items = arr.slice(0, DRMI_MAX); paintMulti(node); }
+          } catch (e) { /* 空值正常 */ }
+        }, 80);
+      } else if (type === "DramaLoadAssetImage") {
         buildAssetBox(node);
         node.setSize?.([420, 430]);   // 一张图 + 上传按钮 + 信息行，给足高度
         // 改了剧名/资产名就立刻重取，不用等下一轮轮询
@@ -433,6 +818,13 @@ app.registerExtension({
         setTimeout(() => { restoreVideo(this); fetchVideoFor(this); }, 60);
       }
       if (type === "DramaLoadAssetImage") setTimeout(() => { dropNativePreview(this); fetchAssetFor(this); }, 120);
+      if (type === "DramaMultiImageLoader") setTimeout(() => {
+        try {
+          const w = (this.widgets || []).find((x) => x.name === "images");
+          const arr = JSON.parse(w?.value || "[]");
+          if (Array.isArray(arr)) { mriState(this).items = arr.slice(0, DRMI_MAX); paintMulti(this); }
+        } catch (e) {}
+      }, 80);
       return r;
     };
 
@@ -452,4 +844,22 @@ app.registerExtension({
       return r;
     };
   },
+});
+
+
+// 调试出口：控制台 __drmi.paint(node) 强制重绘、__drmi.state(node) 看图片顺序
+window.__drmi = { paint: paintMulti, sync: mriSync, state: mriState, max: DRMI_MAX };
+
+// 素材库页挑完图后 postMessage 回来，加到发起打开的节点上
+window.addEventListener("message", (ev) => {
+  const d = ev.data;
+  if (!d || d.type !== "drama3_library_pick" || !Array.isArray(d.paths) || !d.paths.length) return;
+  const node = window.__drama3PickerTarget;
+  if (!node || !node.graph) return;
+  const st = mriState(node);
+  const room = DRMI_MAX - st.items.length;
+  if (room <= 0) return;
+  st.items = st.items.concat(d.paths.slice(0, room));
+  mriSync(node);
+  console.log(`[多图载入] 素材库加入 ${Math.min(d.paths.length, room)} 张 -> ${st.items.length}/${DRMI_MAX}`);
 });
