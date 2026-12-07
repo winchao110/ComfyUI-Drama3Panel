@@ -57,12 +57,12 @@
 
   /* ---------------- 顶栏 ---------------- */
   #top{height:50px;display:flex;align-items:center;gap:10px;padding:0 14px;
-    background:var(--panel);border-bottom:1px solid var(--line);flex:0 0 auto}
+    background:var(--panel);border-bottom:1px solid var(--line);flex:0 0 auto;cursor:move}
   #logo{font-size:14px;font-weight:600;color:var(--tx);display:flex;align-items:center;gap:7px;flex:0 0 auto}
   #logo .dot{width:22px;height:22px;border-radius:6px;background:var(--acc);color:#fff;
     display:flex;align-items:center;justify-content:center;font-size:12px}
   #pathTip{font-size:11.5px;color:var(--tx3);max-width:300px;overflow:hidden;text-overflow:ellipsis;
-    white-space:nowrap;cursor:default;padding-left:2px;flex:0 1 auto;min-width:0}
+    white-space:nowrap;cursor:inherit;padding-left:2px;flex:0 1 auto;min-width:0}
   #projSel,#postSel{background:var(--panel);color:var(--tx);border:1px solid var(--line2);border-radius:7px;
     height:30px;padding:0 9px;font-size:12.5px;min-width:180px;outline:none;cursor:pointer}
   #postSel{min-width:138px;margin-left:8px}
@@ -1662,7 +1662,39 @@ async function tick() {
   if (STATE.current && $("#latentStat") && !document.hidden) loadLatentStat();
 }
 
+// 按住顶栏空白处拖动整个浮窗：拖动由父页面（ComfyUI 里那层壳）执行，
+// 这里只把按下时的坐标递出去；按钮/下拉/输入框不参与拖动。
+/* 顶栏拖动：只发「按下」和「松开」两个消息，中间移动由父页面接管。
+ * 每轮按下都注册一次性收尾，下一轮按下前先把上一轮没结清的监听清掉。 */
+let topDragStop = null;
+function initTopDrag() {
+  const top = document.getElementById("top");
+  if (!top || window.parent === window) return;
+  const host = window.parent;
+  top.addEventListener("mousedown", (ev) => {
+    if (ev.button !== 0) return;
+    if (ev.target.closest("button, select, input, textarea, a")) return;
+    ev.preventDefault();          // 别顺手选中顶栏文字
+    if (topDragStop) { topDragStop(false); }      // 上一轮残留，先清监听（不再发消息）
+    host.postMessage({
+      type: "drama3-win-drag", win: "panel", x: ev.clientX, y: ev.clientY,
+    }, "*");
+    // 只按下不拖动 = 一次点击，窗口不该动：
+    // 松手（或失焦）立刻通知外面收尾，别把拖动状态留在那儿
+    const stop = (notify = true) => {
+      document.removeEventListener("mouseup", stop, true);
+      window.removeEventListener("blur", stop);
+      if (topDragStop === stop) topDragStop = null;
+      if (notify) host.postMessage({ type: "drama3-win-drag-end", win: "panel" }, "*");
+    };
+    topDragStop = stop;
+    document.addEventListener("mouseup", stop, true);
+    window.addEventListener("blur", stop);
+  });
+}
+
 (async function boot() {
+  initTopDrag();
   await loadProjects(false);
   pollTimer = setInterval(tick, 2000);
 })();

@@ -48,14 +48,28 @@ function defaultGeom() {
   return { w, h, left: Math.round((vw - w) / 2), top: Math.round((vh - h) / 2) };
 }
 
-/** 尺寸/位置全夹到视口里：够不着的地方拉回来，最小尺寸兜底。 */
-function clampGeom(g) {
+/** 尺寸/位置夹一夹：最小尺寸兜底。
+ *
+ * loose=false（改大小、初次摆位）→ 窗口必须完整留在视口内，四边留 EDGE 间距；
+ * loose=true（按住顶栏拖动）→ 允许往视口外溢出，但**始终留一块能抓回来**：
+ *   横向至少 160px 可见、纵向整条顶栏（56px）可见。
+ * 之所以要宽松版：窗口默认就铺到视口的 94%，严格夹的话左右只剩几十像素可动，
+ * 手感上就是「拖不动」。
+ */
+function clampGeom(g, minW = MIN_W, minH = MIN_H, loose = false) {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
-  const maxW = Math.max(MIN_W, vw - EDGE * 2);
-  const maxH = Math.max(MIN_H, vh - EDGE * 2);
-  const w = Math.min(Math.max(Math.round(g.w) || MIN_W, Math.min(MIN_W, maxW)), maxW);
-  const h = Math.min(Math.max(Math.round(g.h) || MIN_H, Math.min(MIN_H, maxH)), maxH);
+  const maxW = Math.max(minW, vw - EDGE * 2);
+  const maxH = Math.max(minH, vh - EDGE * 2);
+  const w = Math.min(Math.max(Math.round(g.w) || minW, Math.min(minW, maxW)), maxW);
+  const h = Math.min(Math.max(Math.round(g.h) || minH, Math.min(minH, maxH)), maxH);
+  if (loose) {
+    const keepW = Math.min(160, w);      // 横向至少露 160px，够抓住
+    const keepH = Math.min(56, h);       // 纵向至少露顶栏，够抓住
+    const left = Math.min(Math.max(Math.round(g.left ?? 0), keepW - w), Math.max(keepW - w, vw - keepW));
+    const top = Math.min(Math.max(Math.round(g.top ?? 0), 0), Math.max(0, vh - keepH));
+    return { w, h, left, top };
+  }
   const left = Math.min(Math.max(Math.round(g.left ?? 0), EDGE), Math.max(EDGE, vw - w - EDGE));
   const top = Math.min(Math.max(Math.round(g.top ?? 0), EDGE), Math.max(EDGE, vh - h - EDGE));
   return { w, h, left, top };
@@ -66,11 +80,12 @@ function loadGeom() {
   try {
     const s = JSON.parse(localStorage.getItem(STORE_SIZE) || "null");
     if (s && Number(s.w) > 0 && Number(s.h) > 0) {
+      // 位置用宽松夹：用户拖到边上的位置，下次打开还应该在原处
       return clampGeom({
         w: s.w, h: s.h,
         left: Number.isFinite(Number(s.left)) ? s.left : d.left,
         top: Number.isFinite(Number(s.top)) ? s.top : d.top,
-      });
+      }, MIN_W, MIN_H, true);
     }
   } catch (e) { /* 存的坏了就当没存过 */ }
   return clampGeom(d);
@@ -88,23 +103,41 @@ function saveGeom() {
   try { localStorage.setItem(STORE_SIZE, JSON.stringify(geom)); } catch (e) {}
 }
 
-/* ───────────── 八向拖拽改大小 ───────────── */
+/* ───────────── 八向拖拽改大小（面板 / 素材库两个浮窗共用） ───────────── */
 
 const DIRS = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
 
-function startResize(dir, ev) {
-  if (ev.button !== 0 || !geom) return;
+// 一个浮窗的几何控制口子：谁在用就传谁的（面板窗口 / 素材库窗口）
+const PANEL_WIN = {
+  get: () => geom,
+  set: (g) => { geom = g; },
+  apply: () => applyGeom(),
+  save: () => saveGeom(),
+  frame: () => frame,
+  minW: MIN_W,
+  minH: MIN_H,
+};
+
+function startResize(dir, ev, win) {
+  const W = win || PANEL_WIN;
+  const start0 = W.get();
+  if (ev.button !== 0 || !start0) return;
   ev.preventDefault();
   ev.stopPropagation();
 
-  const start = { x: ev.clientX, y: ev.clientY, ...geom };
+  const frameEl = W.frame();
+  const start = { x: ev.clientX, y: ev.clientY, ...start0 };
   // 关键：不让 iframe 抢走 mousemove
-  if (frame) frame.style.pointerEvents = "none";
+  if (frameEl) frameEl.style.pointerEvents = "none";
   const prevSelect = document.body.style.userSelect;
   document.body.style.userSelect = "none";
   document.body.style.cursor = getComputedStyle(ev.currentTarget).cursor;
 
+  let finished = false;
+
   const onMove = (e) => {
+    if (finished) return;
+    if ((e.buttons & 1) === 0) { onUp(); return; }   // 松手了就别再改尺寸
     const dx = e.clientX - start.x;
     const dy = e.clientY - start.y;
     let { w, h, left, top } = start;
@@ -115,24 +148,127 @@ function startResize(dir, ev) {
     if (dir.includes("n")) { h = start.h - dy; top = start.top + dy; }
 
     // 撞到最小尺寸时把对边钉住，别让窗口整体跟着漂
-    if (dir.includes("w") && w < MIN_W) { left = start.left + (start.w - MIN_W); w = MIN_W; }
-    if (dir.includes("n") && h < MIN_H) { top = start.top + (start.h - MIN_H); h = MIN_H; }
+    if (dir.includes("w") && w < W.minW) { left = start.left + (start.w - W.minW); w = W.minW; }
+    if (dir.includes("n") && h < W.minH) { top = start.top + (start.h - W.minH); h = W.minH; }
 
-    geom = clampGeom({ w, h, left, top });
-    applyGeom();
+    W.set(clampGeom({ w, h, left, top }, W.minW, W.minH));
+    W.apply();
   };
 
   const onUp = () => {
+    if (finished) return;
+    finished = true;
     document.removeEventListener("mousemove", onMove);
     document.removeEventListener("mouseup", onUp);
-    if (frame) frame.style.pointerEvents = "";
+    if (frameEl) frameEl.style.pointerEvents = "";
     document.body.style.userSelect = prevSelect;
     document.body.style.cursor = "";
-    saveGeom();
+    W.save();
   };
 
   document.addEventListener("mousemove", onMove);
   document.addEventListener("mouseup", onUp);
+}
+
+/** 按住窗口「头部」拖动位置：位移直接加到 left/top，尺寸不变。
+ *
+ * 拖拽的起点在 iframe 里面（顶栏属于 iframe 内部页面），
+ * 所以是 iframe 发消息把 clientX/clientY 递出来，这里接手后续的 mousemove。
+ * **注意坐标基准**：iframe 里的 clientX 是相对 iframe 自己的视口，
+ * 必须加上 iframe 在顶层页面的偏移才能和父页 mousemove 的 clientX 对齐，
+ * 否则窗口会一跳跳出去正好差 iframe 的 left/top（表现为「坐标不对」）。
+ * 另外先把 iframe 的 pointer-events 关掉，否则鼠标一动就被 iframe 吃掉。
+ *
+ * 只认「按住不放 + 真的移动」（2026-12-07 用户要求）：
+ *   · 按下后位移不足 DRAG_THRESHOLD 一律当点击，窗口一动不动；
+ *   · 每个 mousemove 都查 e.buttons，左键已经松开就当场收尾——
+ *     否则快速点一下（mousedown 的 postMessage 是异步的，松手可能先到）
+ *     会让拖动状态滞留，之后空手移动鼠标窗口也跟着跑。
+ */
+const DRAG_THRESHOLD = 3;   // 按下后挪够这么多像素才算「拖」
+
+// 同一时刻只允许一个窗口在拖；上一次没收尾的话先强制结束
+let activeDrag = null;
+
+function startDrag(win, localX, localY) {
+  const W = win || PANEL_WIN;
+  const g0 = W.get();
+  const frameEl = W.frame();
+  if (!g0 || !frameEl || !Number.isFinite(localX) || !Number.isFinite(localY)) return;
+
+  if (activeDrag) activeDrag.end();   // 残留的旧拖动先清掉
+
+  // 换成顶层页面坐标：iframe 内容视口的左上角 + iframe 内坐标
+  const fr = frameEl.getBoundingClientRect();
+  const startX = fr.left + localX;
+  const startY = fr.top + localY;
+
+  frameEl.style.pointerEvents = "none";
+  const prevSelect = document.body.style.userSelect;
+  document.body.style.userSelect = "none";
+  document.body.style.cursor = "move";
+
+  const start = { x: startX, y: startY, left: g0.left, top: g0.top, w: g0.w, h: g0.h };
+  let moved = false;        // 真的移动过没有（没动过就不算拖，别写回几何）
+  let finished = false;
+
+  const onMove = (e) => {
+    if (finished) return;
+    // 左键已经松了 → 立刻收尾，绝不让窗口跟着空鼠标跑
+    if ((e.buttons & 1) === 0) { end(); return; }
+
+    const dx = e.clientX - start.x;
+    const dy = e.clientY - start.y;
+    if (!moved) {
+      // 按下后的小抖动 / 单纯点一下：不动
+      if (Math.abs(dx) < DRAG_THRESHOLD && Math.abs(dy) < DRAG_THRESHOLD) return;
+      moved = true;
+    }
+    W.set(clampGeom({
+      w: start.w, h: start.h,
+      left: start.left + dx, top: start.top + dy,
+    }, W.minW, W.minH, true));
+    W.apply();
+  };
+
+  const end = () => {
+    if (finished) return;
+    finished = true;
+    document.removeEventListener("mousemove", onMove);
+    document.removeEventListener("mouseup", end);
+    window.removeEventListener("blur", end);
+    frameEl.style.pointerEvents = "";
+    document.body.style.userSelect = prevSelect;
+    document.body.style.cursor = "";
+    if (activeDrag === session) activeDrag = null;
+    if (moved) W.save();             // 拖到哪儿就记哪儿；纯点击不覆盖上次位置
+    if (window.__D3_DEBUG) console.log(`[drama3] 拖动结束 moved=${moved}`);
+  };
+
+  const session = { end };
+  activeDrag = session;
+
+  document.addEventListener("mousemove", onMove);
+  document.addEventListener("mouseup", end);
+  window.addEventListener("blur", end);   // 切窗口/失焦也别卡在拖动状态
+  if (window.__D3_DEBUG) {
+    console.log(`[drama3] 开始拖动 锚点=${Math.round(startX)},${Math.round(startY)} ` +
+                `left=${start.left} top=${start.top} (iframe 偏移 ${Math.round(fr.left)},${Math.round(fr.top)})`);
+  }
+}
+
+/** 给任意浮窗挂八条边/角热区 + 右下角小抓手。 */
+function bindResizeHandles(wrap, win) {
+  DIRS.forEach((dir) => {
+    const h = document.createElement("div");
+    h.className = "dz dz-" + dir;
+    h.title = "拖动改变窗口大小";
+    h.addEventListener("mousedown", (ev) => startResize(dir, ev, win));
+    wrap.appendChild(h);
+  });
+  const grip = document.createElement("div");
+  grip.className = "grip";
+  wrap.appendChild(grip);
 }
 
 function injectStyle() {
@@ -140,24 +276,24 @@ function injectStyle() {
   const st = document.createElement("style");
   st.id = "drama3-win-style";
   st.textContent = `
-#drama3-wrap{position:absolute;background:#15181d;border:1px solid rgba(150,170,200,.30);
+.drama3-win{position:absolute;background:#15181d;border:1px solid rgba(150,170,200,.30);
   border-radius:12px;box-shadow:0 28px 90px rgba(0,0,0,.45);
   display:flex;flex-direction:column;box-sizing:border-box}
-#drama3-wrap iframe{flex:1;width:100%;border:0;border-radius:11px;background:#151a21;display:block}
-#drama3-wrap .dz{position:absolute;z-index:5;user-select:none;-webkit-user-select:none}
-#drama3-wrap .dz-n{left:14px;right:14px;top:-4px;height:9px;cursor:ns-resize}
-#drama3-wrap .dz-s{left:14px;right:14px;bottom:-4px;height:9px;cursor:ns-resize}
-#drama3-wrap .dz-w{top:14px;bottom:14px;left:-4px;width:9px;cursor:ew-resize}
-#drama3-wrap .dz-e{top:14px;bottom:14px;right:-4px;width:9px;cursor:ew-resize}
-#drama3-wrap .dz-nw{left:-4px;top:-4px;width:18px;height:18px;cursor:nwse-resize}
-#drama3-wrap .dz-ne{right:-4px;top:-4px;width:18px;height:18px;cursor:nesw-resize}
-#drama3-wrap .dz-sw{left:-4px;bottom:-4px;width:18px;height:18px;cursor:nesw-resize}
-#drama3-wrap .dz-se{right:-4px;bottom:-4px;width:18px;height:18px;cursor:nwse-resize}
-#drama3-wrap .grip{position:absolute;right:1px;bottom:1px;width:18px;height:18px;z-index:6;
+.drama3-win iframe{flex:1;width:100%;border:0;border-radius:11px;background:#151a21;display:block}
+.drama3-win .dz{position:absolute;z-index:5;user-select:none;-webkit-user-select:none}
+.drama3-win .dz-n{left:14px;right:14px;top:-4px;height:6px;cursor:ns-resize}
+.drama3-win .dz-s{left:14px;right:14px;bottom:-4px;height:9px;cursor:ns-resize}
+.drama3-win .dz-w{top:14px;bottom:14px;left:-4px;width:9px;cursor:ew-resize}
+.drama3-win .dz-e{top:14px;bottom:14px;right:-4px;width:9px;cursor:ew-resize}
+.drama3-win .dz-nw{left:-4px;top:-4px;width:18px;height:18px;cursor:nwse-resize}
+.drama3-win .dz-ne{right:-4px;top:-4px;width:18px;height:18px;cursor:nesw-resize}
+.drama3-win .dz-sw{left:-4px;bottom:-4px;width:18px;height:18px;cursor:nesw-resize}
+.drama3-win .dz-se{right:-4px;bottom:-4px;width:18px;height:18px;cursor:nwse-resize}
+.drama3-win .grip{position:absolute;right:1px;bottom:1px;width:18px;height:18px;z-index:6;
   pointer-events:none;border-bottom-right-radius:11px;border:1px solid rgba(255,255,255,.16);
   background:rgba(110,126,150,.55) url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='18' height='18'><g stroke='%23ffffff' stroke-opacity='.92' stroke-width='1.3' stroke-linecap='round' fill='none'><path d='M6 15L15 6M11 15L15 11'/></g></svg>") no-repeat center/contain;
   opacity:.62;transition:opacity .15s}
-#drama3-wrap:hover .grip{opacity:1}`;
+.drama3-win:hover .grip{opacity:1}`;
   document.head.appendChild(st);
 }
 
@@ -175,6 +311,7 @@ function buildOverlay() {
 
   wrapEl = document.createElement("div");
   wrapEl.id = "drama3-wrap";
+  wrapEl.className = "drama3-win";
 
   frame = document.createElement("iframe");
   frame.setAttribute("allow", "clipboard-write");
@@ -190,16 +327,7 @@ function buildOverlay() {
   wrapEl.appendChild(frame);
 
   // 八条边/角都是热区，最右下角再画一个小抓手提示能拖
-  DIRS.forEach((dir) => {
-    const h = document.createElement("div");
-    h.className = "dz dz-" + dir;
-    h.title = "拖动改变窗口大小";
-    h.addEventListener("mousedown", (ev) => startResize(dir, ev));
-    wrapEl.appendChild(h);
-  });
-  const grip = document.createElement("div");
-  grip.className = "grip";
-  wrapEl.appendChild(grip);
+  bindResizeHandles(wrapEl, PANEL_WIN);
 
   overlay.appendChild(wrapEl);
 
@@ -266,6 +394,15 @@ window.addEventListener("message", (ev) => {
   // 素材库 iframe 的关闭请求 / 替换完成回执
   if (data.type === "drama3-close-library") closeLibrary();
   if (data.type === "drama3_asset_replaced") postToFrame(data);
+  // 按住顶栏拖动窗口：按消息来源判断是哪个 iframe，别让素材库拖错面板
+  if (data.type === "drama3-win-drag") {
+    const fromLib = libFrame && ev.source === libFrame.contentWindow;
+    const fromPanel = frame && ev.source === frame.contentWindow;
+    if (fromLib) startDrag(LIB_WIN, Number(data.x), Number(data.y));
+    else if (fromPanel) startDrag(PANEL_WIN, Number(data.x), Number(data.y));
+  }
+  // iframe 里鼠标已经松开 → 立即收尾（快速点一下时松手可能比这条拖动消息先到）
+  if (data.type === "drama3-win-drag-end" && activeDrag) activeDrag.end();
 });
 
 /* ───────────── 素材库：也内嵌在 ComfyUI 里（不再弹浏览器窗口） ─────────────
@@ -276,24 +413,81 @@ window.addEventListener("message", (ev) => {
 
 let libOverlay = null;
 let libFrame = null;
+let libWrapEl = null;
+let libGeom = null;              // {w,h,left,top}
+
+const STORE_LIB_SIZE = "drama3.libWinSize";   // 跟面板窗口分开记，各存各的
+const LIB_MIN_W = 760;
+const LIB_MIN_H = 500;
+
+const LIB_WIN = {
+  get: () => libGeom,
+  set: (g) => { libGeom = g; },
+  apply: () => applyLibGeom(),
+  save: () => saveLibGeom(),
+  frame: () => libFrame,
+  minW: LIB_MIN_W,
+  minH: LIB_MIN_H,
+};
+
+function defaultLibGeom() {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const w = Math.min(1180, Math.round(vw * 0.94));
+  const h = Math.min(820, Math.round(vh * 0.92));
+  return { w, h, left: Math.round((vw - w) / 2), top: Math.round((vh - h) / 2) };
+}
+
+function loadLibGeom() {
+  const d = defaultLibGeom();
+  try {
+    const s = JSON.parse(localStorage.getItem(STORE_LIB_SIZE) || "null");
+    if (s && Number(s.w) > 0 && Number(s.h) > 0) {
+      return clampGeom({
+        w: s.w, h: s.h,
+        left: Number.isFinite(Number(s.left)) ? s.left : d.left,
+        top: Number.isFinite(Number(s.top)) ? s.top : d.top,
+      }, LIB_MIN_W, LIB_MIN_H, true);
+    }
+  } catch (e) { /* 存的坏了就当没存过 */ }
+  return clampGeom(d, LIB_MIN_W, LIB_MIN_H);
+}
+
+function applyLibGeom() {
+  if (!libWrapEl || !libGeom) return;
+  libWrapEl.style.width = libGeom.w + "px";
+  libWrapEl.style.height = libGeom.h + "px";
+  libWrapEl.style.left = libGeom.left + "px";
+  libWrapEl.style.top = libGeom.top + "px";
+}
+
+function saveLibGeom() {
+  try { localStorage.setItem(STORE_LIB_SIZE, JSON.stringify(libGeom)); } catch (e) {}
+}
 
 function buildLibraryOverlay() {
+  injectStyle();
+
   libOverlay = document.createElement("div");
   libOverlay.id = "drama3-lib-overlay";
   libOverlay.style.cssText = [
     "position:fixed", "inset:0", "z-index:2147483001",
     "background:rgba(16,20,26,.55)", "backdrop-filter:blur(6px)",
-    "display:none", "padding:14px", "box-sizing:border-box",
+    "display:none",
   ].join(";");
+
+  libWrapEl = document.createElement("div");
+  libWrapEl.id = "drama3-lib-wrap";
+  libWrapEl.className = "drama3-win";
 
   libFrame = document.createElement("iframe");
   libFrame.setAttribute("allow", "clipboard-write");
-  libFrame.style.cssText = [
-    "width:100%", "height:100%", "border:0", "border-radius:12px",
-    "background:#151a21", "display:block", "box-shadow:0 28px 90px rgba(0,0,0,.5)",
-  ].join(";");
+  libWrapEl.appendChild(libFrame);
 
-  libOverlay.appendChild(libFrame);
+  // 和短剧面板一样：八条边/角都能拖，右下角有小抓手
+  bindResizeHandles(libWrapEl, LIB_WIN);
+
+  libOverlay.appendChild(libWrapEl);
   // 点四周留白处关闭（点素材库页面内部不关）
   libOverlay.addEventListener("mousedown", (ev) => {
     if (ev.target === libOverlay) closeLibrary();
@@ -312,6 +506,8 @@ function openLibrary(url) {
     // 同一个地址再打开：重新 load 一遍，确保看到最新素材
     libFrame.contentWindow.location.reload();
   }
+  libGeom = loadLibGeom();     // 每次打开按视口重新夹一遍（浏览器窗口可能变了）
+  applyLibGeom();
   libOverlay.style.display = "block";
 }
 
@@ -414,11 +610,13 @@ app.registerExtension({
       }
     });
 
-    // 浏览器窗口变小了，把浮窗拉回视口内
+    // 浏览器窗口变小了，把两个浮窗拉回视口内
     window.addEventListener("resize", () => {
-      if (!panelIsOpen() || !geom) return;
-      geom = clampGeom(geom);
-      applyGeom();
+      if (panelIsOpen() && geom) { geom = clampGeom(geom); applyGeom(); }
+      if (libGeom && libOverlay && libOverlay.style.display !== "none") {
+        libGeom = clampGeom(libGeom, LIB_MIN_W, LIB_MIN_H);
+        applyLibGeom();
+      }
     });
   },
 });

@@ -8,7 +8,9 @@
 <style>
   /* 素材库自己的少量补充：分类导航、卡片选中态、新建分类行 */
   #cats{display:flex;flex-direction:column;gap:3px}
-  #nav .nav-item .cnt{margin-left:auto;font-size:11px;color:var(--tx3);font-style:normal}
+  /* 窗口能被拖到 760 宽，导航只剩 104px：分类名一律不许换行（否则「道具」会竖成两行） */
+  #nav .nav-item{white-space:nowrap;overflow:hidden}
+  #nav .nav-item .cnt{margin-left:auto;flex:0 0 auto;font-size:11px;color:var(--tx3);font-style:normal}
   #nav .nav-item.on .cnt{color:var(--acc)}
   .nav-add{padding:6px 2px 0}
   .nav-add>.btn{width:100%;height:30px;font-size:12px}
@@ -295,6 +297,9 @@ async function replaceAsset(rel) {
     dbg("6 已替换资产", TARGET.name || TARGET.id, rel);
     toast(`已替换资产「${TARGET.name || TARGET.id}」的图`);
     postHost({ type: "drama3_asset_replaced", project: TARGET.project, name: TARGET.name, rel });
+    // 换完就把素材库收起来（用户要求：点「添加到资产」后就关闭），
+    // 先让 toast 和父页刷新走一趟，再关窗
+    setTimeout(closeSelf, 260);
   } catch (err) {
     console.warn("[素材库] 替换失败", err);
     toast("替换失败：" + (err?.message || err), true);
@@ -326,6 +331,32 @@ if (TARGET) {
   document.title = `素材库 · 替换资产 ${TARGET.name || TARGET.id}`;
   dbg("0 资产替换模式", TARGET);
 }
+
+/* 按住顶栏空白处拖动整个素材库浮窗：真正移动窗口的是父页面，这里只递按下坐标 */
+let topDragStop = null;
+(function initTopDrag() {
+  const top = $("#top");
+  if (!top || !EMBEDDED) return;
+  top.addEventListener("mousedown", (ev) => {
+    if (ev.button !== 0) return;
+    if (ev.target.closest("button, select, input, textarea, a")) return;
+    ev.preventDefault();
+    if (topDragStop) { topDragStop(false); }
+    window.parent.postMessage({
+      type: "drama3-win-drag", win: "library", x: ev.clientX, y: ev.clientY,
+    }, "*");
+    // 只按下不拖动 = 点击，窗口不动：松手就通知外面收尾
+    const stop = (notify = true) => {
+      document.removeEventListener("mouseup", stop, true);
+      window.removeEventListener("blur", stop);
+      if (topDragStop === stop) topDragStop = null;
+      if (notify) window.parent.postMessage({ type: "drama3-win-drag-end", win: "library" }, "*");
+    };
+    topDragStop = stop;
+    document.addEventListener("mouseup", stop, true);
+    window.addEventListener("blur", stop);
+  });
+})();
 
 load();
 </script>

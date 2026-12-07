@@ -52,12 +52,13 @@
 
   /* ---------------- 顶栏 ---------------- */
   #top{height:50px;display:flex;align-items:center;gap:10px;padding:0 14px;
-    background:var(--panel);border-bottom:1px solid var(--line);flex:0 0 auto}
+    background:var(--panel);border-bottom:1px solid var(--line);flex:0 0 auto;cursor:move}
+  #top button,#top select,#top input,#top textarea,#top a{cursor:pointer}
   #logo{font-size:14px;font-weight:600;color:var(--tx);display:flex;align-items:center;gap:7px;flex:0 0 auto}
   #logo .dot{width:22px;height:22px;border-radius:6px;background:var(--acc);color:#fff;
     display:flex;align-items:center;justify-content:center;font-size:12px}
   #pathTip{font-size:11.5px;color:var(--tx3);max-width:300px;overflow:hidden;text-overflow:ellipsis;
-    white-space:nowrap;cursor:default;padding-left:2px;flex:0 1 auto;min-width:0}
+    white-space:nowrap;cursor:inherit;padding-left:2px;flex:0 1 auto;min-width:0}
   #projSel,#postSel{background:var(--panel);color:var(--tx);border:1px solid var(--line2);border-radius:7px;
     height:30px;padding:0 9px;font-size:12.5px;min-width:180px;outline:none;cursor:pointer}
   #postSel{min-width:138px;margin-left:8px}
