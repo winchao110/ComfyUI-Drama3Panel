@@ -50,6 +50,61 @@ LIB_CONF = os.path.join(NODE_DIR, "library_config.json")
 LIB_DIR_LEGACY = os.path.join(DEFAULT_ROOT, "_短剧素材库")
 
 
+# --------------------------------------------------------------------------- #
+# 实例归属判定
+#
+# 坑（用户 2026-12-07 报的 bug）：插件目录经常被整个拷到另一个 ComfyUI 下，
+# 而 config.json / library_config.json 里存的是**绝对路径**（如
+# F:/ComfyUI-xxx/ComfyUI/output）。拷过去以后面板照样按这份路径去列项目，
+# 于是新装的 ComfyUI 打开短剧面板，看到的还是旧 ComfyUI 的剧。
+#
+# 判定办法：把路径往上找，看它落在哪个「带 custom_nodes 的 ComfyUI 根」里；
+# 那个根不是当前 BASE，就是别的实例的目录 —— 一律不认，回落到本实例的默认路径。
+# 普通外部文件夹（D:\短剧项目 这种）往上找不到 ComfyUI 根，照常保留。
+# --------------------------------------------------------------------------- #
+def _comfy_root_of(path: str) -> str:
+    """path 往上最近的 ComfyUI 根目录；不是 ComfyUI 里的路径返回空串。"""
+    try:
+        cur = os.path.abspath(path)
+    except (OSError, ValueError):
+        return ""
+    for _ in range(6):
+        try:
+            if os.path.isdir(os.path.join(cur, "custom_nodes")) and (
+                    os.path.isfile(os.path.join(cur, "main.py"))
+                    or os.path.isfile(os.path.join(cur, "folder_paths.py"))):
+                return cur
+        except OSError:
+            pass
+        parent = os.path.dirname(cur)
+        if not parent or parent == cur:
+            break
+        cur = parent
+    return ""
+
+
+def _is_foreign_path(path: str) -> bool:
+    """True = 这个绝对路径属于别的 ComfyUI 实例（不是本实例）。"""
+    root = _comfy_root_of(path)
+    if not root:
+        return False
+    return os.path.normcase(root) != os.path.normcase(os.path.abspath(BASE))
+
+
+def _same_instance(mark: str) -> bool:
+    """配置里记的实例标记（BASE）是否就是当前实例。
+
+    老配置没有这个字段 → 当 True，交给 _is_foreign_path 逐条兜底。
+    """
+    mark = str(mark or "").strip()
+    if not mark:
+        return True
+    try:
+        return os.path.normcase(os.path.abspath(mark)) == os.path.normcase(os.path.abspath(BASE))
+    except (OSError, ValueError):
+        return False
+
+
 def _lib_label(path: str) -> str:
     """路径的显示文案：ComfyUI 目录内的说成 `ComfyUI\\input\\xxx`，目录外的直接给绝对路径。"""
     try:
@@ -70,21 +125,36 @@ def _load_library_config():
     try:
         if os.path.isfile(LIB_CONF):
             with open(LIB_CONF, encoding="utf-8") as fh:
-                root = (json.load(fh) or {}).get("root") or ""
-            root = str(root).strip()
+                data = json.load(fh) or {}
+            root = str(data.get("root") or "").strip()
             if root:
-                LIB_DIR = os.path.abspath(os.path.expandvars(os.path.expanduser(root)))
+                p = os.path.abspath(os.path.expandvars(os.path.expanduser(root)))
+                host = str(data.get("base") or "").strip()
+                known_here = bool(host) and _same_instance(host)      # 本实例设置时写的
+                elsewhere = bool(host) and not known_here             # 跟着插件目录拷过来的
+                # elsewhere：整份配置都不是本实例的 → 不认；
+                # 没有 base 的老配置：路径落在别的 ComfyUI 里也不认；
+                # known_here（本实例里亲手设过）：完全信任，允许指向外部/共享目录
+                if elsewhere or (not known_here and _is_foreign_path(p)):
+                    print(f"[drama3][素材库] 忽略别的 ComfyUI 的素材库路径 {p}，改用 {DEFAULT_LIB_DIR}")
+                    _save_library_config(DEFAULT_LIB_DIR)
+                else:
+                    LIB_DIR = p
     except Exception as exc:  # noqa: BLE001
         print(f"[drama3][素材库] 读 library_config.json 失败，用默认路径：{exc}")
     LIB_DIR_LABEL = _lib_label(LIB_DIR)
 
 
 def _save_library_config(path: str):
-    """把自定义路径写盘（默认路径就存空串，表示"跟着默认走"）。"""
+    """把自定义路径写盘（默认路径就存空串，表示"跟着默认走"）。
+
+    base 记的是当前 ComfyUI 的根目录：这份文件跟着插件目录被拷到另一个 ComfyUI 时，
+    里面的绝对路径就不该再生效（见 _is_foreign_path）。
+    """
     root = "" if os.path.abspath(path) == os.path.abspath(DEFAULT_LIB_DIR) else os.path.abspath(path)
     tmp = LIB_CONF + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump({"root": root}, fh, ensure_ascii=False, indent=1)
+        json.dump({"root": root, "base": os.path.abspath(BASE)}, fh, ensure_ascii=False, indent=1)
     os.replace(tmp, LIB_CONF)
 
 
@@ -257,28 +327,58 @@ def _config_path() -> str:
 
 
 def load_config() -> dict:
+    """读项目根目录配置，并且**只认本实例的路径**。
+
+    config.json 里是绝对路径，插件目录被拷到另一个 ComfyUI 时这份文件也会跟着过去。
+    所以这里逐条校验：落在别的 ComfyUI 实例里的根一律丢掉（回落到本实例的 output），
+    发现是拷贝残留就顺手把 config.json 改成本实例的配置，下次不再踩。
+    """
     cfg = {"roots": [DEFAULT_ROOT], "open_on_start": False}
     path = _config_path()
-    if os.path.isfile(path):
+    if not os.path.isfile(path):
+        return cfg
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception:  # noqa: BLE001 —— 配置坏了不能让面板起不来
+        return cfg
+    if not isinstance(data, dict):
+        return cfg
+
+    cfg["open_on_start"] = bool(data.get("open_on_start"))
+    host = str(data.get("hostBase") or "").strip()
+    known_here = bool(host) and _same_instance(host)     # 这份配置就是本实例写的
+    elsewhere = bool(host) and not known_here            # 从别的 ComfyUI 拷过来的
+    keep, dropped = [], []
+    for r in data.get("roots") or []:
+        if not (isinstance(r, str) and r.strip()):
+            continue
         try:
-            with open(path, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-            if isinstance(data, dict):
-                roots = data.get("roots") or []
-                roots = [r for r in roots if isinstance(r, str) and r.strip()]
-                if roots:
-                    cfg["roots"] = [os.path.abspath(os.path.expanduser(r)) for r in roots]
-                cfg["open_on_start"] = bool(data.get("open_on_start"))
-        except Exception:  # noqa: BLE001 —— 配置坏了不能让面板起不来
-            pass
+            ap = os.path.abspath(os.path.expandvars(os.path.expanduser(r)))
+        except (OSError, ValueError):
+            continue
+        if elsewhere:
+            dropped.append(ap)                            # 整份配置不是本实例的 → 一条都不认
+        elif not known_here and _is_foreign_path(ap):
+            dropped.append(ap)                            # 老配置（无标记）且落在别的实例里
+        else:
+            keep.append(ap)
+    if keep:
+        cfg["roots"] = keep
+    if dropped:
+        print(f"[drama3][配置] 忽略不属于本 ComfyUI（{BASE}）的项目根：{dropped}")
+        save_config({"roots": cfg["roots"], "open_on_start": cfg["open_on_start"]})
     return cfg
 
 
 def save_config(cfg: dict) -> None:
+    """写配置。hostBase 记下这份配置属于哪个 ComfyUI 实例，拷到别处就不再生效。"""
     try:
         os.makedirs(NODE_DIR, exist_ok=True)
+        out = dict(cfg or {})
+        out["hostBase"] = os.path.abspath(BASE)
         with open(_config_path(), "w", encoding="utf-8") as fh:
-            json.dump(cfg, fh, ensure_ascii=False, indent=1)
+            json.dump(out, fh, ensure_ascii=False, indent=1)
     except Exception:  # noqa: BLE001
         pass
 

@@ -738,7 +738,11 @@ async function loadProjects(keepCurrent, onlyList) {
   const r = await fetch(`${API}/projects`).then(r => r.json()).catch(() => null);
   if (!r || !r.ok) return;
   STATE.projects = r.projects || [];
+  // 记下本实例实际读的项目目录：换 ComfyUI 后「读的还是上一个目录」这种问题，
+  // 悬停项目下拉 / 空态提示里能直接看出读的是哪个 output（用户 2026-12-07 报过）
+  STATE.root = r.defaultRoot || "";
   const sel = $("#projSel");
+  sel.title = STATE.root ? `切换短剧项目 · 目录 ${STATE.root}` : "切换短剧项目";
   const prev = sel.value;
   sel.innerHTML = STATE.projects.length
     ? STATE.projects.map(p =>
@@ -800,10 +804,11 @@ function fillPosts(list, cur) {
 
 function renderEmpty() {
   STATE.current = null;
-  $("#pathTip").textContent = "还没有项目";
-  $("#pathTip").title = "";
+  $("#pathTip").textContent = STATE.root ? "项目目录：" + STATE.root : "还没有项目";
+  $("#pathTip").title = STATE.root || "";
   $("#eps").innerHTML = `<div class="empty"><b>🎬</b>还没有短剧项目<br>
-    用「AutoDrama V3」（自动短剧V3）技能建一个，这里会立刻出现</div>`;
+    用「AutoDrama V3」（自动短剧V3）技能建一个，这里会立刻出现` +
+    (STATE.root ? `<br><span style="opacity:.65;font-size:11px">当前读取：${esc(STATE.root)}</span>` : "") + `</div>`;
   $("#assetFilter").innerHTML = "";
   $("#assetGrid").innerHTML = `<div class="empty"><b>🖼</b>暂无资产</div>`;
   $("#vSideCount").textContent = "";
