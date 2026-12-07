@@ -124,6 +124,16 @@
   .grid2{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
   .hint{font-size:11.5px;color:var(--tx3);margin-top:10px}
 
+  /* 设置页底部「这个节点是干什么的 / 从哪下」的说明块：
+     给用户一个明确的来源入口（技能仓库、夸克网盘），省得满地找 */
+  .aboutbox{margin-top:14px;padding:11px 13px;border:1px dashed var(--line2);border-radius:8px;
+    background:var(--hover);font-size:11.5px;line-height:1.8;color:var(--tx3)}
+  .aboutbox .ab-ln{display:block}
+  .aboutbox b{color:var(--tx2);font-weight:600}
+  .aboutbox .ab-t{color:var(--tx2);font-weight:600}
+  .aboutbox a{color:var(--acc);text-decoration:none;word-break:break-all}
+  .aboutbox a:hover{text-decoration:underline}
+
   /* 提示词语言：中文 / 英文 二选一，做成连体按钮（单选框藏在里面） */
   .seg{display:inline-flex;height:32px;border:1px solid var(--line2);border-radius:7px;
     overflow:hidden;background:var(--panel)}
@@ -652,6 +662,12 @@
             </div>
           </div>
           <div class="hint">一采 latent 存到 <b>output/剧名/latent/PT01E01.avlatent</b>，二采读同一份路径，读到才接得上；「清空缓存」只删这些 <b>.avlatent</b>，资产图和成片不动。勾了「使用二采」时，上面的「视频分辨率」不参与，按这里的<b>一采 / 二采分辨率</b>跑。</div>
+          <div class="aboutbox">
+            <span class="ab-ln"><span class="ab-t">说明：</span>本节点作为本地 AutoDrama-V3（自动短剧V3）技能的设置与可视化节点，做短剧项目需自动短剧V3调用。</span>
+            <span class="ab-ln">本节点仓库地址：<a href="https://github.com/winchao110/ComfyUI-Drama3Panel" target="_blank" rel="noopener">https://github.com/winchao110/ComfyUI-Drama3Panel</a></span>
+            <span class="ab-ln">自动短剧V3 仓库地址：<a href="https://github.com/winchao110/AutoDrama-V3" target="_blank" rel="noopener">https://github.com/winchao110/AutoDrama-V3</a></span>
+            <span class="ab-ln">夸克网盘：<a href="https://pan.quark.cn/s/68385cf74b63" target="_blank" rel="noopener">https://pan.quark.cn/s/68385cf74b63</a></span>
+          </div>
         </div>
       </div>
     </div>
