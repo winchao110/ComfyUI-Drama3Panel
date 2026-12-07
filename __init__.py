@@ -38,12 +38,56 @@ NODE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEB_DIRECTORY = "./web"
 
 DEFAULT_ROOT = os.path.join(BASE, "output")      # 项目就在 ComfyUI 的 output/<剧名>
-# 素材库放到 input 下（用户 2026-12-07 要求）：这个文件夹可以直接手动拷图进去，
-# 然后在素材库页面点「刷新」就能看到
-LIB_DIR = os.path.join(BASE, "input", "_短剧素材库")
-LIB_DIR_LABEL = "ComfyUI\\input\\_短剧素材库"      # 界面上显示的路径文案
-# 老位置（output 下）：首次访问新位置时自动把里面的素材搬过来，别让已有的库凭空消失
+# 素材库默认放到 input 下（用户 2026-12-07 要求）：这个文件夹可以直接手动拷图进去，
+# 然后在素材库页面点「刷新」就能看到。**具体路径可以在素材库左下角「⚙ 设置」里改**，
+# 改过的值存在 library_config.json（本机配置，不进仓库）。
+DEFAULT_LIB_DIR = os.path.join(BASE, "input", "_短剧素材库")
+LIB_DIR = DEFAULT_LIB_DIR
+LIB_DIR_LABEL = ""          # 待 _load_library_config 里按实际路径算出来
+LIB_CONF = os.path.join(NODE_DIR, "library_config.json")
+# 老位置（output 下）：第一次用默认路径时自动把里面的素材搬过来，别让已有的库凭空消失
 LIB_DIR_LEGACY = os.path.join(DEFAULT_ROOT, "_短剧素材库")
+
+
+def _lib_label(path: str) -> str:
+    """路径的显示文案：ComfyUI 目录内的说成 `ComfyUI\\input\\xxx`，目录外的直接给绝对路径。"""
+    try:
+        base = os.path.abspath(BASE)
+        p = os.path.abspath(path)
+        rel = os.path.relpath(p, base)
+        if not rel.startswith(".."):
+            return "ComfyUI\\" + rel.replace("/", "\\")
+    except Exception:  # noqa: BLE001
+        pass
+    return str(path)
+
+
+def _load_library_config():
+    """启动时读用户自定义的素材库路径；没配过或读不出来就用默认的 input 下那个。"""
+    global LIB_DIR, LIB_DIR_LABEL
+    LIB_DIR = DEFAULT_LIB_DIR
+    try:
+        if os.path.isfile(LIB_CONF):
+            with open(LIB_CONF, encoding="utf-8") as fh:
+                root = (json.load(fh) or {}).get("root") or ""
+            root = str(root).strip()
+            if root:
+                LIB_DIR = os.path.abspath(os.path.expandvars(os.path.expanduser(root)))
+    except Exception as exc:  # noqa: BLE001
+        print(f"[drama3][素材库] 读 library_config.json 失败，用默认路径：{exc}")
+    LIB_DIR_LABEL = _lib_label(LIB_DIR)
+
+
+def _save_library_config(path: str):
+    """把自定义路径写盘（默认路径就存空串，表示"跟着默认走"）。"""
+    root = "" if os.path.abspath(path) == os.path.abspath(DEFAULT_LIB_DIR) else os.path.abspath(path)
+    tmp = LIB_CONF + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"root": root}, fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, LIB_CONF)
+
+
+_load_library_config()
 # 多图载入节点「点 + 上传」的落点：只是给节点自己传下游用的临时图，
 # **不进素材库**（用户 2026-12-06 明确要求：节点加载的图不要污染分类）
 DRMI_DIR = os.path.join(DEFAULT_ROOT, "_多图载入上传")
@@ -550,6 +594,9 @@ def _migrate_library_once():
         return
     _lib_migrated = True
     try:
+        # 用户自己改过路径就别乱搬，只在默认路径上做这次一次性搬迁
+        if os.path.abspath(LIB_DIR) != os.path.abspath(DEFAULT_LIB_DIR):
+            return
         has_new = os.path.isdir(LIB_DIR) and os.listdir(LIB_DIR)
         if has_new or not os.path.isdir(LIB_DIR_LEGACY):
             return
@@ -1554,6 +1601,80 @@ async def _api_library_list(request):
     items.sort(key=lambda x: (cats.index(x["cat"]), x["name"]))
     return web.json_response({"ok": True, "categories": cats, "items": items,
                               "root": LIB_DIR, "rootLabel": LIB_DIR_LABEL, "swept": swept})
+
+
+@routes.get("/drama3/api/library/config")
+async def _api_library_config_get(request):
+    return web.json_response({
+        "ok": True, "root": LIB_DIR, "label": LIB_DIR_LABEL,
+        "defaultRoot": DEFAULT_LIB_DIR, "defaultLabel": _lib_label(DEFAULT_LIB_DIR),
+        "exists": os.path.isdir(LIB_DIR),
+    })
+
+
+@routes.post("/drama3/api/library/config")
+async def _api_library_config_set(request):
+    """设置素材库路径：可以填 ComfyUI 内的相对路径，也可以填完整的绝对路径。
+
+    保存后立刻生效（改模块级 LIB_DIR），可选把原路径下的素材一起搬过来。
+    """
+    global LIB_DIR, LIB_DIR_LABEL
+    try:
+        data = await request.json()
+    except Exception:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": "请求格式不对"}, status=400)
+
+    raw = str(data.get("root") or "").strip().strip('"').strip("'")
+    move = bool(data.get("move"))
+
+    if not raw or raw in (".", "__default__"):
+        target = DEFAULT_LIB_DIR
+    else:
+        norm = raw.replace("\\", "/")
+        if ".." in norm.split("/"):
+            return web.json_response({"ok": False, "error": "路径里不能出现 .."}, status=400)
+        if os.path.isabs(raw) or re.match(r"^[A-Za-z]:", raw):
+            target = os.path.abspath(raw)
+        else:
+            target = os.path.abspath(os.path.join(BASE, raw))
+
+    if os.path.isfile(target):
+        return web.json_response(
+            {"ok": False, "error": f"这个路径是个文件不是文件夹：{target}"}, status=400)
+    try:
+        os.makedirs(target, exist_ok=True)
+        probe = os.path.join(target, ".drama3_write_test")
+        with open(probe, "w", encoding="utf-8") as fh:
+            fh.write("ok")
+        os.remove(probe)
+    except Exception as exc:  # noqa: BLE001
+        return web.json_response(
+            {"ok": False, "error": f"这个文件夹建不了或写不进去：{exc}"}, status=400)
+
+    old = LIB_DIR
+    moved = 0
+    if move and os.path.abspath(old) != os.path.abspath(target) and os.path.isdir(old):
+        try:
+            for fn in os.listdir(old):
+                src, dst = os.path.join(old, fn), os.path.join(target, fn)
+                if os.path.exists(dst):
+                    continue
+                shutil.move(src, dst)
+                moved += 1
+        except Exception as exc:  # noqa: BLE001
+            print(f"[drama3][素材库] 往新路径搬素材出错（路径照样生效）：{exc}")
+
+    try:
+        _save_library_config(target)
+    except Exception as exc:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": f"设置写盘失败：{exc}"}, status=500)
+
+    LIB_DIR = target
+    LIB_DIR_LABEL = _lib_label(target)
+    os.makedirs(LIB_DIR, exist_ok=True)
+    print(f"[drama3][素材库] 路径已改 -> {LIB_DIR_LABEL}（{LIB_DIR}），搬过来 {moved} 项")
+    return web.json_response({"ok": True, "root": LIB_DIR, "label": LIB_DIR_LABEL,
+                              "moved": moved, "exists": True})
 
 
 @routes.get("/drama3/api/library/media")

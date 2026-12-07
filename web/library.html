@@ -100,33 +100,45 @@
     object-fit:contain;display:block}
 
   /* ── 添加素材弹窗 ── */
-  #addDlg{position:fixed;inset:0;background:rgba(20,24,32,.5);z-index:55;display:none;
+  #addDlg, #setDlg{position:fixed;inset:0;background:rgba(20,24,32,.5);z-index:55;display:none;
     align-items:center;justify-content:center}
-  #addDlg.on{display:flex}
-  #addDlg .box{width:min(520px,92vw);max-height:88vh;display:flex;flex-direction:column;
+  #addDlg.on, #setDlg.on{display:flex}
+  #addDlg .box, #setDlg .box{width:min(520px,92vw);max-height:88vh;display:flex;flex-direction:column;
     background:var(--panel);border:1px solid var(--line2);border-radius:12px;
     box-shadow:var(--shadow-toast);overflow:hidden}
-  #addDlg .hd{height:44px;flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:0 6px 0 14px;
+  #addDlg .hd, #setDlg .hd{height:44px;flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:0 6px 0 14px;
     border-bottom:1px solid var(--line);font-size:13px;font-weight:600}
-  #addDlg .hd .x{margin-left:auto;width:28px;height:28px;border:0;border-radius:7px;
+  #addDlg .hd .x, #setDlg .hd .x{margin-left:auto;width:28px;height:28px;border:0;border-radius:7px;
     background:transparent;color:var(--tx3);font-size:15px;cursor:pointer}
-  #addDlg .hd .x:hover{background:var(--hover3);color:var(--tx)}
-  #addDlg .bd{display:flex;flex-direction:column;gap:12px;padding:14px;overflow:auto}
-  #addDlg .frow{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--tx2)}
-  #addDlg .frow>span{width:52px;flex:0 0 auto;color:var(--tx2)}
-  #addDlg select.inp{padding:0 8px;color:var(--tx);font-family:inherit;cursor:pointer}
-  #addDlg .frow.col{align-items:flex-start}
-  #addDlg .frow.col>span{padding-top:7px}
-  #addDlg textarea{flex:1;min-height:96px;resize:vertical;background:var(--sunk);
+  #addDlg .hd .x:hover, #setDlg .hd .x:hover{background:var(--hover3);color:var(--tx)}
+  #addDlg .bd, #setDlg .bd{display:flex;flex-direction:column;gap:12px;padding:14px;overflow:auto}
+  #addDlg .frow, #setDlg .frow{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--tx2)}
+  #addDlg .frow>span, #setDlg .frow>span{width:52px;flex:0 0 auto;color:var(--tx2)}
+  #addDlg select.inp, #setDlg select.inp{padding:0 8px;color:var(--tx);font-family:inherit;cursor:pointer}
+  #addDlg .frow.col, #setDlg .frow.col{align-items:flex-start}
+  #addDlg .frow.col>span, #setDlg .frow.col>span{padding-top:7px}
+  #addDlg textarea, #setDlg textarea{flex:1;min-height:96px;resize:vertical;background:var(--sunk);
     border:1px solid var(--line2);border-radius:8px;padding:9px 10px;font-size:12.5px;
     line-height:1.65;color:var(--bodytx2);font-family:inherit;outline:none}
-  #addDlg textarea:focus{background:var(--focusbg);border-color:var(--acc);
+  #addDlg textarea:focus, #setDlg textarea:focus{background:var(--focusbg);border-color:var(--acc);
     box-shadow:0 0 0 3px rgba(59,109,240,.1)}
-  #addDlg .hint{font-size:11px;color:var(--tx3);line-height:1.7}
-  #addDlg .hint b{color:var(--tx2);font-weight:500}
-  #addDlg .ft{flex:0 0 auto;display:flex;justify-content:flex-end;gap:8px;padding:11px 14px;
+  #addDlg .hint, #setDlg .hint{font-size:11px;color:var(--tx3);line-height:1.7}
+  #addDlg .hint b, #setDlg .hint b{color:var(--tx2);font-weight:500}
+  #addDlg .ft, #setDlg .ft{flex:0 0 auto;display:flex;justify-content:flex-end;gap:8px;padding:11px 14px;
     border-top:1px solid var(--line);background:var(--panel2)}
-  #addDlg .ft .btn{height:30px;min-width:72px}
+  #addDlg .ft .btn, #setDlg .ft .btn{height:30px;min-width:72px}
+
+  /* ── 设置弹窗：路径输入 + 搬迁勾选框 ── */
+  #setDlg .frow>span{width:40px}
+  #setDlg input.inp{flex:1;min-width:0;height:32px;background:var(--sunk);border:1px solid var(--line2);
+    border-radius:7px;padding:0 9px;font-size:12.5px;color:var(--tx);outline:none;
+    font-family:ui-monospace,Consolas,"Courier New",monospace}
+  #setDlg input.inp:focus{background:var(--focusbg);border-color:var(--acc);
+    box-shadow:0 0 0 3px rgba(59,109,240,.1)}
+  #setDlg .chk{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--tx2);cursor:pointer}
+  #setDlg .chk input{width:14px;height:14px;accent-color:var(--acc);cursor:pointer;flex:0 0 auto}
+  #setDlg .chk input:disabled{cursor:default;opacity:.5}
+  #setDlg .ft .btn.def{margin-right:auto}
 </style>
 <script>
   // 首帧前定主题，避免深色下闪白（跟短剧面板同一个 key）
@@ -154,7 +166,10 @@
           <button class="btn pri" id="newCatOk">建</button>
         </div>
       </div>
-      <div class="tip"><button id="themeBtn" type="button" title="切换深色主题">🌙</button></div>
+      <div class="tip">
+        <button class="tipbtn" id="setBtn" type="button" title="设置素材库路径">⚙</button>
+        <button class="tipbtn" id="themeBtn" type="button" title="切换深色主题">🌙</button>
+      </div>
     </div>
 
     <div id="stage">
@@ -219,6 +234,27 @@
     <div class="ft">
       <button class="btn" id="addCancel">取消</button>
       <button class="btn pri" id="addSave">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 素材库设置：改素材库路径（左下角 ⚙ 打开） -->
+<div id="setDlg">
+  <div class="box">
+    <div class="hd"><span>素材库设置</span><button class="x" id="setDlgX" title="关闭">×</button></div>
+    <div class="bd">
+      <label class="frow"><span>路径</span>
+        <input class="inp" id="setPath" spellcheck="false" placeholder="input\_短剧素材库"></label>
+      <div class="hint">可以填 ComfyUI 内的相对路径（如 <b>input\_短剧素材库</b>），
+        也可以填完整的绝对路径（如 <b>D:\短剧素材</b>）；保存时会自动把文件夹建出来。</div>
+      <label class="chk"><input type="checkbox" id="setMove">
+        <span>把原路径下的素材一起搬过来</span></label>
+      <div class="hint" id="setCur"></div>
+    </div>
+    <div class="ft">
+      <button class="btn def" id="setDefault">恢复默认</button>
+      <button class="btn" id="setCancel">取消</button>
+      <button class="btn pri" id="setSave">保存</button>
     </div>
   </div>
 </div>
@@ -584,6 +620,58 @@ $("#addSave").onclick = async () => {
   }
 };
 
+/* ───────────────── 设置：素材库路径（左下角 ⚙） ───────────────── */
+let LIB_CFG = { root: "", label: "", defaultRoot: "", defaultLabel: "" };
+
+async function openSetDlg() {
+  const r = await fetch("/drama3/api/library/config").then((x) => x.json()).catch(() => null);
+  if (!r?.ok) { toast("读设置失败", true); return; }
+  LIB_CFG = r;
+  $("#setPath").value = r.root || "";
+  // 有素材才谈得上"搬过去"，没有就禁用勾选（别让人以为搬了个空）
+  $("#setMove").checked = ITEMS.length > 0;
+  $("#setMove").disabled = ITEMS.length === 0;
+  $("#setCur").innerHTML = `当前：<b>${esc(r.label)}</b>` +
+    (ITEMS.length ? `　共 ${ITEMS.length} 张素材` : "　（还没有素材）");
+  $("#setDlg").classList.add("on");
+  setTimeout(() => { const i = $("#setPath"); i.focus(); i.select(); }, 30);
+  dbg("13 打开设置", r.root);
+}
+
+$("#setBtn").onclick = openSetDlg;
+$("#setDlgX").onclick = $("#setCancel").onclick = () => $("#setDlg").classList.remove("on");
+$("#setDlg").onclick = (e) => { if (e.target.id === "setDlg") $("#setDlg").classList.remove("on"); };
+// 恢复默认：只把默认路径填进输入框，点「保存」才真的改
+$("#setDefault").onclick = () => {
+  if (!LIB_CFG.defaultRoot) return;
+  $("#setPath").value = LIB_CFG.defaultRoot;
+  $("#setPath").focus();
+};
+
+async function saveSetDlg() {
+  const root = ($("#setPath").value || "").trim();
+  if (!root) { toast("路径不能空", true); $("#setPath").focus(); return; }
+  const btn = $("#setSave");
+  btn.disabled = true;
+  btn.textContent = "保存中…";
+  const r = await fetch("/drama3/api/library/config", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ root, move: $("#setMove").checked ? 1 : 0 }),
+  }).then((x) => x.json()).catch(() => null);
+  btn.disabled = false;
+  btn.textContent = "保存";
+  if (!r?.ok) { toast(r?.error || "保存失败", true); return; }
+
+  $("#setDlg").classList.remove("on");
+  toast(`素材库已改用 ${r.label}${r.moved ? `（搬过来 ${r.moved} 项）` : ""}`);
+  dbg("14 路径已改", r.root, "moved", r.moved);
+  closeDetail();          // 老路径下的详情卡对新路径没意义
+  CUR = "全部";
+  await load();
+}
+$("#setSave").onclick = saveSetDlg;
+$("#setPath").addEventListener("keydown", (e) => { if (e.key === "Enter") saveSetDlg(); });
+
 /* 新建分类 */
 $("#newCatBtn").onclick = () => {
   $("#newCatRow").classList.toggle("on");
@@ -659,6 +747,7 @@ document.addEventListener("keydown", (e) => {
   const a = document.activeElement;
   if (a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA")) { a.blur(); return; }
   if ($("#addDlg").classList.contains("on")) { $("#addDlg").classList.remove("on"); return; }
+  if ($("#setDlg").classList.contains("on")) { $("#setDlg").classList.remove("on"); return; }
   if ($("#viewer").classList.contains("on")) { closeViewer(); return; }
   if (DETAIL) { closeDetail(); return; }
   closeSelf();

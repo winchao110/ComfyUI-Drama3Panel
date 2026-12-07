@@ -90,12 +90,12 @@
   .nav-item:hover{background:var(--hover2);color:var(--tx)}
   .nav-item.on{background:var(--acc-soft);color:var(--acc);font-weight:600}
   .nav-item.on .ico{opacity:1}
-  /* 左下角主题按钮：🌙 切深色、☀️ 切回浅色 */
-  #nav .tip{margin-top:auto;display:flex;justify-content:center}
-  #themeBtn{width:34px;height:34px;border-radius:9px;border:1px solid var(--line2);
+  /* 左下角按钮：🌙 切深色、☀️ 切回浅色；素材库还有一个 ⚙ 设置，两者并排 */
+  #nav .tip{margin-top:auto;display:flex;justify-content:center;gap:6px}
+  #themeBtn,.tipbtn{width:34px;height:34px;border-radius:9px;border:1px solid var(--line2);
     background:var(--panel);color:var(--tx2);font-size:15px;line-height:1;cursor:pointer;
     display:flex;align-items:center;justify-content:center;transition:.14s;font-family:inherit}
-  #themeBtn:hover{background:var(--acc-soft);border-color:var(--acc-line);color:var(--acc)}
+  #themeBtn:hover,.tipbtn:hover{background:var(--acc-soft);border-color:var(--acc-line);color:var(--acc)}
 
   #stage{flex:1;min-width:0;overflow:auto;padding:16px 18px 40px}
   .page{display:none}
