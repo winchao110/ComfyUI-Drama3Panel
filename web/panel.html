@@ -332,6 +332,15 @@
   #libDlg select.inp{padding:0 8px;color:var(--tx);font-family:inherit;cursor:pointer}
   #libDlg .src{font-size:11px;color:var(--tx3);word-break:break-all;line-height:1.5}
   #libDlg .src b{color:var(--tx2);font-weight:500}
+  /* 提示词：随资产一起入库，存成 <分类>/提示词/<素材名>.txt */
+  #libDlg .frow.col{align-items:flex-start}
+  #libDlg .frow.col>span{padding-top:7px}
+  #libDlg .frow textarea{flex:1;min-width:0;min-height:92px;resize:vertical;background:var(--sunk);
+    border:1px solid var(--line2);border-radius:8px;padding:8px 10px;font-size:12.5px;
+    line-height:1.6;color:var(--bodytx2);font-family:inherit;outline:none}
+  #libDlg .frow textarea:focus{background:var(--focusbg);border-color:var(--acc);
+    box-shadow:0 0 0 3px rgba(59,109,240,.1)}
+  #libDlg .pthint{font-size:10.5px;color:var(--tx3)}
   #libDlg .warn{display:none;margin:0 14px 12px;padding:8px 11px;border-radius:8px;
     background:var(--bad-soft);border:1px solid var(--bad-line);color:var(--bad);font-size:12px;line-height:1.6}
   #libDlg .warn b{font-weight:600}
@@ -667,7 +676,9 @@
       <div class="fd">
         <label class="frow"><span>分类</span><select class="inp" id="libDlgCat"></select></label>
         <label class="frow"><span>素材名</span><input class="inp" id="libDlgName" spellcheck="false"></label>
-        <div class="src">原图：<b id="libDlgSrc"></b></div>
+        <label class="frow col"><span>提示词</span>
+          <textarea id="libDlgPrompt" spellcheck="false" placeholder="选填，跟素材一起存进素材库"></textarea></label>
+        <div class="src">原图：<b id="libDlgSrc"></b>　提示词存成：<b id="libDlgPtxt"></b></div>
       </div>
     </div>
     <div class="warn" id="libDlgWarn"></div>
@@ -1074,15 +1085,26 @@ async function openLibraryDialog(a) {
   sel.innerHTML = cats.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
   sel.value = want;
 
+  // 资产自己的提示词一起带进素材库（用户要求：加资产时把提示词也存上）
+  $("#libDlgPrompt").value = a.prompt || "";
+  updateLibDlgPath();
+
   $("#libDlg").classList.add("on");
   setTimeout(() => { const n = $("#libDlgName"); n.focus(); n.select(); }, 30);
 }
 
 // 改分类/改名 = 用户重新决定了，重名确认状态清掉，回到「保存」
 ["libDlgCat", "libDlgName"].forEach(id => {
-  $(`#${id}`).addEventListener("input", libDialogReset);
-  $(`#${id}`).addEventListener("change", libDialogReset);
+  $(`#${id}`).addEventListener("input", () => { libDialogReset(); updateLibDlgPath(); });
+  $(`#${id}`).addEventListener("change", () => { libDialogReset(); updateLibDlgPath(); });
 });
+
+// 提示词 txt 会落到哪个文件：分类/提示词/素材名.txt
+function updateLibDlgPath() {
+  const cat = $("#libDlgCat").value || "其他";
+  const nm = ($("#libDlgName").value || "").trim().replace(/\.(png|jpe?g|webp|bmp|gif)$/i, "");
+  $("#libDlgPtxt").textContent = `${cat}/提示词/${nm || "素材名"}.txt`;
+}
 
 async function saveLibraryDialog(overwrite) {
   const p = STATE.current, a = libDlgAsset;
@@ -1090,6 +1112,7 @@ async function saveLibraryDialog(overwrite) {
   const cat = $("#libDlgCat").value;
   const name = ($("#libDlgName").value || "").trim();
   if (!name) { toast("素材名不能空", true); $("#libDlgName").focus(); return; }
+  const prompt = ($("#libDlgPrompt").value || "").trim();
 
   const btn = $("#libDlgSave");
   const old = btn.textContent;
@@ -1101,6 +1124,7 @@ async function saveLibraryDialog(overwrite) {
       project: p.name, post: a.post || STATE.post, id: a.id,
       name: a.name, kind: a.kind, rel: a.rel,
       category: cat, filename: name, overwrite: overwrite ? 1 : 0,
+      prompt,                       // 空字符串 = 库里原本有提示词也会被清掉（用户自己清的空）
     }),
   }).then(r => r.json().catch(() => null)).catch(() => null);
   btn.disabled = false;
@@ -1109,7 +1133,9 @@ async function saveLibraryDialog(overwrite) {
   if (r?.ok) {
     const it = r.item || {};
     closeLibraryDialog();
-    toast(`已加入素材库 · ${r.category}/${it.name}${r.reused ? "（内容相同，直接复用）" : r.replaced ? "（已替换原图）" : ""}`);
+    toast(`已加入素材库 · ${r.category}/${it.name}` +
+      `${r.reused ? "（内容相同，直接复用）" : r.replaced ? "（已替换原图）" : ""}` +
+      `${prompt ? " · 提示词已存" : ""}`);
     return;
   }
   if (r?.code === "exists") {

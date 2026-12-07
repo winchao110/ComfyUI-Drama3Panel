@@ -563,6 +563,63 @@ def _library_file(rel: str) -> str:
     return path
 
 
+# 提示词：每个分类文件夹里放一个「提示词」子文件夹，文本名与素材同名
+LIB_PROMPT_DIR = "提示词"
+
+
+def _prompt_txt_path(cat_folder: str, stem: str) -> str:
+    return _safe_child(cat_folder, f"{LIB_PROMPT_DIR}/{stem}.txt")
+
+
+def _read_prompt(cat_folder: str, stem: str) -> str:
+    try:
+        p = _prompt_txt_path(cat_folder, stem)
+    except Exception:  # noqa: BLE001
+        return ""
+    if not os.path.isfile(p):
+        return ""
+    try:
+        with open(p, encoding="utf-8") as fh:
+            return fh.read().rstrip("\r\n")
+    except Exception as err:  # noqa: BLE001
+        print(f"[drama3][素材库] 读提示词失败 {p}: {err}")
+        return ""
+
+
+def _write_prompt(cat_folder: str, stem: str, text: str) -> str:
+    """写提示词 txt；文本为空就把 txt 删掉（不留空文件）。"""
+    text = (text or "").strip()
+    p = _prompt_txt_path(cat_folder, stem)
+    if not text:
+        if os.path.isfile(p):
+            try:
+                os.remove(p)
+            except Exception as err:  # noqa: BLE001
+                print(f"[drama3][素材库] 删提示词失败 {p}: {err}")
+        return ""
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + ".writing"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text + "\n")
+    os.replace(tmp, p)
+    print(f"[drama3][素材库] 提示词已写 {p}（{len(text)} 字）")
+    return text
+
+
+def _library_item(rel: str, cat: str, name: str, st, with_prompt: bool = True) -> dict:
+    cat_folder = os.path.join(_library_root(), cat)
+    stem = os.path.splitext(name)[0]
+    item = {
+        "rel": rel, "cat": cat, "name": name, "stem": stem,
+        "url": f"/drama3/api/library/media?path={quote(rel)}",
+        "size": st.st_size, "mtime": int(st.st_mtime * 1000),
+    }
+    if with_prompt:
+        item["prompt"] = _read_prompt(cat_folder, stem)
+        item["hasPrompt"] = os.path.isfile(_prompt_txt_path(cat_folder, stem))
+    return item
+
+
 def _drmi_file(rel: str) -> str:
     """多图载入节点的图片路径 → 绝对路径。
 
@@ -1429,11 +1486,7 @@ async def _api_library_list(request):
             p = os.path.join(d, fn)
             st = os.stat(p)
             rel = f"{cat}/{fn}"
-            items.append({
-                "rel": rel, "cat": cat, "name": fn,
-                "url": f"/drama3/api/library/media?path={quote(rel)}",
-                "size": st.st_size, "mtime": int(st.st_mtime * 1000),
-            })
+            items.append(_library_item(rel, cat, fn, st))
     items.sort(key=lambda x: (cats.index(x["cat"]), x["name"]))
     return web.json_response({"ok": True, "categories": cats, "items": items})
 
@@ -1535,6 +1588,7 @@ async def _api_library_upload(request):
             pass
     folder = os.path.join(_library_root(), cat)
     os.makedirs(folder, exist_ok=True)
+    prompt = fields.get("prompt") or ""          # 选填：写进 <分类>/提示词/<同名>.txt
     out = []
     for filename, blob in files:
         stem, ext = os.path.splitext(os.path.basename(filename))
@@ -1548,10 +1602,10 @@ async def _api_library_upload(request):
         with open(tmp, "wb") as fh:
             fh.write(blob)
         os.replace(tmp, dest)
+        if prompt.strip():                       # 空提示词不建空 txt
+            _write_prompt(folder, stem, prompt)
         st = os.stat(dest)
-        out.append({"rel": rel, "cat": cat, "name": os.path.basename(dest),
-                    "url": f"/drama3/api/library/media?path={quote(rel)}",
-                    "size": st.st_size, "mtime": int(st.st_mtime * 1000)})
+        out.append(_library_item(rel, cat, os.path.basename(dest), st))
     return web.json_response({"ok": True, "category": cat, "items": out})
 
 
@@ -1667,14 +1721,68 @@ async def _api_library_add(request):
         tmp = dest + ".copying"
         shutil.copy2(src, tmp)
         os.replace(tmp, dest)
+    # 提示词一起带进来（用户要求：从短剧页面加资产到素材库时把提示词也存上）
+    # 只有请求里真的带了 prompt 字段才动 txt，避免没传时把库里已有提示词清空
+    if "prompt" in body:
+        _write_prompt(folder, os.path.splitext(name)[0], str(body.get("prompt") or ""))
     st = os.stat(dest)
-    item = {"rel": lib_rel, "cat": cat, "name": os.path.basename(dest),
-            "url": f"/drama3/api/library/media?path={quote(lib_rel)}",
-            "size": st.st_size, "mtime": int(st.st_mtime * 1000)}
+    item = _library_item(lib_rel, cat, os.path.basename(dest), st)
     print(f"[drama3][素材库] 资产入库 kind={kind} -> {cat} {lib_rel} "
           f"({'已存在同图' if existed else ('已替换' if replaced else '已拷贝')})")
     return web.json_response({"ok": True, "category": cat, "kind": kind,
                               "reused": existed, "replaced": replaced, "item": item})
+
+
+@routes.post("/drama3/api/library/prompt")
+async def _api_library_prompt(request):
+    """素材提示词：存到 `<分类>/提示词/<素材同名>.txt`；传空字符串 = 删掉该 txt。"""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    rel = (body.get("rel") or "").replace("\\", "/")
+    text = str(body.get("prompt") or "")
+    try:
+        p = _library_file(rel)
+    except Exception as err:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": str(err)}, status=404)
+    cat_folder = os.path.dirname(p)
+    stem = os.path.splitext(os.path.basename(p))[0]
+    try:
+        saved = _write_prompt(cat_folder, stem, text)
+    except Exception as err:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": str(err)}, status=500)
+    rel_txt = f"{os.path.basename(cat_folder)}/{LIB_PROMPT_DIR}/{stem}.txt"
+    return web.json_response({"ok": True, "prompt": saved, "hasPrompt": bool(saved),
+                              "txt": rel_txt})
+
+
+@routes.post("/drama3/api/library/replace")
+async def _api_library_replace(request):
+    """换掉素材库里那张图：分类/文件名/提示词都不动，只覆盖图片内容。"""
+    reader = await request.multipart()
+    fields, blob = {}, None
+    async for part in reader:
+        if part.name == "file":
+            blob = await part.read()
+        else:
+            fields[part.name] = await part.text()
+    rel = (fields.get("rel") or "").replace("\\", "/")
+    if blob is None:
+        return web.json_response({"ok": False, "error": "没收到新图片"}, status=400)
+    try:
+        dest = _library_file(rel)
+    except Exception as err:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": str(err)}, status=404)
+    tmp = dest + ".replacing"
+    with open(tmp, "wb") as fh:
+        fh.write(blob)
+    os.replace(tmp, dest)
+    cat = os.path.basename(os.path.dirname(dest))
+    st = os.stat(dest)
+    item = _library_item(rel, cat, os.path.basename(dest), st)
+    print(f"[drama3][素材库] 已替换图片 {rel}（提示词保留）")
+    return web.json_response({"ok": True, "item": item})
 
 
 @routes.post("/drama3/api/library/category")
@@ -1711,6 +1819,11 @@ async def _api_library_delete(request):
         return web.json_response({"ok": False, "error": str(err)}, status=400)
     if os.path.isfile(p):
         os.remove(p)
+    # 同名的提示词 txt 一起删，别在「提示词」文件夹里留孤儿
+    try:
+        _write_prompt(os.path.dirname(p), os.path.splitext(os.path.basename(p))[0], "")
+    except Exception:  # noqa: BLE001
+        pass
     return web.json_response({"ok": True})
 
 

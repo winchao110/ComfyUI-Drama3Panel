@@ -21,6 +21,7 @@
   #newCatRow .btn{height:30px;padding:0 10px}
   #pickTip{font-size:12px;color:var(--tx3);white-space:nowrap}
   .acard.sel{border-color:var(--acc-line);box-shadow:0 0 0 2px var(--acc-soft)}
+  .acard.cur{border-color:var(--acc-line)}
   .thumb{cursor:pointer}
   .thumb .tick{position:absolute;right:7px;top:7px;width:20px;height:20px;border-radius:50%;
     background:var(--acc);color:#fff;font-size:12px;display:none;align-items:center;justify-content:center;
@@ -28,7 +29,76 @@
   .acard.sel .thumb .tick{display:flex}
   .aname .kb{margin-left:auto;font-size:10.5px;color:var(--tx3)}
   .imgops .pick:hover{background:var(--acc-soft);color:var(--acc)}
-  .imgops .del:hover{background:var(--bad-soft);color:var(--bad)}
+  .imgops .zoom:hover{background:var(--acc-soft);color:var(--acc)}
+
+  /* ── 卡片固定大小：不管原图什么比例，格子尺寸都一样 ── */
+  #grid{grid-template-columns:repeat(auto-fill,minmax(0,232px));justify-content:flex-start;align-items:start}
+  #grid .acard{height:298px;display:flex;flex-direction:column}
+  #grid .acard .thumb{height:auto;flex:1 1 auto;min-height:0}
+  #grid .acard .imgops{flex:0 0 auto}
+  #grid .acard .aname{flex:0 0 auto}
+
+  /* ── 右侧详情卡：标题 / 小图 / 替换·删除 / 提示词 ── */
+  #detail{display:none;width:306px;flex:0 0 306px;min-height:0;flex-direction:column;
+    background:var(--panel);border-left:1px solid var(--line)}
+  #detail.on{display:flex}
+  #detail .dhd{flex:0 0 auto;height:42px;display:flex;align-items:center;gap:8px;
+    padding:0 6px 0 12px;border-bottom:1px solid var(--line)}
+  #detail .dhd b{flex:1;min-width:0;font-size:13px;font-weight:600;color:var(--tx);
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #detail .dhd .dx{width:28px;height:28px;border:0;border-radius:7px;background:transparent;
+    color:var(--tx3);font-size:15px;cursor:pointer;flex:0 0 auto}
+  #detail .dhd .dx:hover{background:var(--hover3);color:var(--tx)}
+  #detail .dbody{flex:1;min-height:0;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:10px}
+  #detail .dimg{height:170px;flex:0 0 auto;border-radius:9px;border:1px solid var(--line2);
+    background:var(--thumb);display:flex;align-items:center;justify-content:center;overflow:hidden}
+  #detail .dimg img{max-width:100%;max-height:100%;object-fit:contain;display:block;cursor:zoom-in}
+  #detail .dops{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  #detail .dops .btn{width:100%;height:32px}
+  #detail .btn.bad{color:var(--bad);border-color:var(--bad-line);background:var(--bad-soft)}
+  #detail .btn.bad:hover{background:var(--bad);border-color:var(--bad);color:#fff}
+  #detail .plabel{display:flex;align-items:baseline;gap:6px;font-size:12px;color:var(--tx2);
+    margin-top:2px;flex:0 0 auto}
+  #detail .plabel b{font-weight:600;color:var(--tx)}
+  #detail .plabel .path{margin-left:auto;font-size:10.5px;color:var(--tx3);
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:190px}
+  #detail textarea{flex:1 1 auto;min-height:150px;resize:none;background:var(--sunk);
+    border:1px solid var(--line2);border-radius:8px;padding:9px 10px;font-size:12.5px;
+    line-height:1.65;color:var(--bodytx2);font-family:inherit;outline:none}
+  #detail textarea:focus{background:var(--focusbg);border-color:var(--acc);
+    box-shadow:0 0 0 3px rgba(59,109,240,.1)}
+  #detail .dft{flex:0 0 auto;display:flex;gap:8px;align-items:center}
+  #detail .dft .btn{height:32px;flex:1}
+  #detail .dft .dirty{font-weight:600}
+
+  /* ── 添加素材弹窗 ── */
+  #addDlg{position:fixed;inset:0;background:rgba(20,24,32,.5);z-index:55;display:none;
+    align-items:center;justify-content:center}
+  #addDlg.on{display:flex}
+  #addDlg .box{width:min(520px,92vw);max-height:88vh;display:flex;flex-direction:column;
+    background:var(--panel);border:1px solid var(--line2);border-radius:12px;
+    box-shadow:var(--shadow-toast);overflow:hidden}
+  #addDlg .hd{height:44px;flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:0 6px 0 14px;
+    border-bottom:1px solid var(--line);font-size:13px;font-weight:600}
+  #addDlg .hd .x{margin-left:auto;width:28px;height:28px;border:0;border-radius:7px;
+    background:transparent;color:var(--tx3);font-size:15px;cursor:pointer}
+  #addDlg .hd .x:hover{background:var(--hover3);color:var(--tx)}
+  #addDlg .bd{display:flex;flex-direction:column;gap:12px;padding:14px;overflow:auto}
+  #addDlg .frow{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--tx2)}
+  #addDlg .frow>span{width:52px;flex:0 0 auto;color:var(--tx2)}
+  #addDlg select.inp{padding:0 8px;color:var(--tx);font-family:inherit;cursor:pointer}
+  #addDlg .frow.col{align-items:flex-start}
+  #addDlg .frow.col>span{padding-top:7px}
+  #addDlg textarea{flex:1;min-height:96px;resize:vertical;background:var(--sunk);
+    border:1px solid var(--line2);border-radius:8px;padding:9px 10px;font-size:12.5px;
+    line-height:1.65;color:var(--bodytx2);font-family:inherit;outline:none}
+  #addDlg textarea:focus{background:var(--focusbg);border-color:var(--acc);
+    box-shadow:0 0 0 3px rgba(59,109,240,.1)}
+  #addDlg .hint{font-size:11px;color:var(--tx3);line-height:1.7}
+  #addDlg .hint b{color:var(--tx2);font-weight:500}
+  #addDlg .ft{flex:0 0 auto;display:flex;justify-content:flex-end;gap:8px;padding:11px 14px;
+    border-top:1px solid var(--line);background:var(--panel2)}
+  #addDlg .ft .btn{height:30px;min-width:72px}
 </style>
 <script>
   // 首帧前定主题，避免深色下闪白（跟短剧面板同一个 key）
@@ -62,8 +132,9 @@
     <div id="stage">
       <div class="page on">
         <div class="filterbar">
-          <button class="btn pri" id="uploadBtn">⬆ 上传图片</button>
+          <button class="btn pri" id="uploadBtn">⬆ 添加素材</button>
           <input type="file" id="fileIn" multiple accept="image/*" hidden>
+          <input type="file" id="replaceIn" accept="image/*" hidden>
           <span class="right" id="tipText"></span>
           <button class="btn" id="clearPick">取消选择</button>
           <button class="btn pri" id="addBtn" disabled>添加到节点</button>
@@ -71,9 +142,43 @@
         <div class="agrid" id="grid"></div>
       </div>
     </div>
+
+    <!-- 右侧详情卡：点图片或「放大」出现 -->
+    <aside id="detail">
+      <div class="dhd"><b id="dTitle">素材名称</b><button class="dx" id="dClose" title="关闭">×</button></div>
+      <div class="dbody">
+        <div class="dimg"><img id="dImg" alt=""></div>
+        <div class="dops">
+          <button class="btn" id="dReplace" title="换成另一张图，文件名和提示词都保留">替换</button>
+          <button class="btn bad" id="dDelete">删除</button>
+        </div>
+        <div class="plabel"><b>提示词</b><span class="path" id="dPath"></span></div>
+        <textarea id="dPrompt" spellcheck="false" placeholder="这个素材的提示词（选填），存成同名的 txt"></textarea>
+        <div class="dft"><button class="btn pri" id="dSavePrompt">保存提示词</button></div>
+      </div>
+    </aside>
   </div>
 </div>
 <div id="toast"></div>
+
+<!-- 添加素材：分类 + 提示词（选填）+ 选图 -->
+<div id="addDlg">
+  <div class="box">
+    <div class="hd"><span>添加素材</span><button class="x" id="addDlgX" title="关闭">×</button></div>
+    <div class="bd">
+      <label class="frow"><span>分类</span><select class="inp" id="addCat"></select></label>
+      <div class="frow"><span>图片</span><button class="btn" id="addPick">选择图片</button>
+        <span id="addFiles" style="color:var(--tx3);font-size:11.5px">还没选</span></div>
+      <div class="frow col"><span>提示词</span>
+        <textarea id="addPrompt" spellcheck="false" placeholder="选填"></textarea></div>
+      <div class="hint" id="addHint"></div>
+    </div>
+    <div class="ft">
+      <button class="btn" id="addCancel">取消</button>
+      <button class="btn pri" id="addSave">保存</button>
+    </div>
+  </div>
+</div>
 
 <script>
 const DEBUG = true;
@@ -83,6 +188,7 @@ const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) =>
   ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
 let CATS = [], ITEMS = [], SEL = new Set(), CUR = "全部";
+let DETAIL = null;          // 右侧详情卡正在看的素材（rel）
 
 /* 从哪儿打开的，决定按钮干什么：
    · 多图载入节点（无参数）→ 多选，「添加 N 张到节点」，把路径回传画布
@@ -137,6 +243,11 @@ async function load() {
   ITEMS = r.items || [];
   dbg("1 载入完成", "分类", CATS.length, "素材", ITEMS.length);
   renderCats(); renderGrid(); updateInfo();
+  // 详情卡跟着刷新（换图 / 存提示词之后要看到新内容），素材没了就收起来
+  if (DETAIL) {
+    const it = ITEMS.find((x) => x.rel === DETAIL.rel);
+    if (it) openDetail(it, true); else closeDetail();
+  }
 }
 
 function renderCats() {
@@ -159,22 +270,22 @@ function renderGrid() {
   const list = CUR === "全部" ? ITEMS : ITEMS.filter((x) => x.cat === CUR);
   if (!list.length) {
     box.innerHTML = `<div class="empty"><b>🖼</b>${ITEMS.length ? "这个分类还没有素材" : "素材库还是空的"}` +
-      `<div>点左上「⬆ 上传图片」传几张，或在短剧面板资产卡上点「加入素材库」</div></div>`;
+      `<div>点左上「⬆ 添加素材」传几张，或在短剧面板资产卡上点「加入素材库」</div></div>`;
     return;
   }
   box.innerHTML = "";
   list.forEach((it) => {
     const kind = KIND_OF_CAT[it.cat] || "";
     const d = document.createElement("div");
-    d.className = "acard" + (SEL.has(it.rel) ? " sel" : "");
+    d.className = "acard" + (SEL.has(it.rel) ? " sel" : "") + (DETAIL?.rel === it.rel ? " cur" : "");
     d.innerHTML = `
-      <div class="thumb" title="${esc(it.name)}">
+      <div class="thumb" title="${esc(it.name)}　点一下看大图 / 改提示词">
         <span class="tag ${kind}">${esc(it.cat)}</span><span class="tick">✓</span>
         <img src="${it.url}&t=${it.mtime || 0}" loading="lazy" alt="${esc(it.name)}">
       </div>
       <div class="imgops">
         <button class="pick">${SEL.has(it.rel) ? "取消选择" : "选择"}</button>
-        <button class="del">删除</button>
+        <button class="zoom" title="在右侧打开这张卡：换图 / 删除 / 写提示词">放大</button>
       </div>
       <div class="aname"><b title="${esc(it.name)}">${esc(it.name)}</b>
         <span class="kb">${(it.size / 1024).toFixed(0)} KB</span></div>`;
@@ -189,18 +300,9 @@ function renderGrid() {
       dbg("3 选择", Array.from(SEL));
       renderGrid(); updateInfo();
     };
-    d.querySelector(".thumb").onclick = pick;
-    d.querySelector(".pick").onclick = pick;
-    d.querySelector(".del").onclick = async (e) => {
-      e.stopPropagation();
-      if (!window.confirm(`删除素材「${it.name}」？\n\n只删这张图，不影响短剧项目里的资产图。`)) return;
-      const r = await fetch("/drama3/api/library/delete", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rel: it.rel }),
-      }).then((x) => x.json()).catch(() => null);
-      if (r?.ok) { SEL.delete(it.rel); toast("已删除"); load(); }
-      else toast("删除失败", true);
-    };
+    d.querySelector(".thumb").onclick = () => openDetail(it);
+    d.querySelector(".zoom").onclick = (e) => { e.stopPropagation(); openDetail(it); };
+    d.querySelector(".pick").onclick = (e) => { e.stopPropagation(); pick(); };
     box.appendChild(d);
   });
 }
@@ -218,34 +320,176 @@ function updateInfo() {
   }
 }
 
-/* 上传：当前分类就是目标分类；「全部」时进「其他」 */
-$("#uploadBtn").onclick = () => {
-  $("#fileIn").dataset.cat = CUR === "全部" ? "其他" : CUR;
-  $("#fileIn").click();
+/* ───────────────── 右侧详情卡：标题 / 小图 / 替换·删除 / 提示词 ───────────────── */
+function openDetail(it, keepScroll) {
+  DETAIL = it;
+  $("#detail").classList.add("on");
+  $("#dTitle").textContent = it.name;
+  $("#dTitle").title = it.rel;
+  $("#dImg").src = it.url + "&t=" + (it.mtime || Date.now());
+  $("#dImg").title = it.name;
+  $("#dPrompt").value = it.prompt || "";
+  setPromptDirty(false);
+  updatePromptPath(it);
+  dbg("8 打开详情", it.rel, "提示词", (it.prompt || "").length, "字");
+  // 高亮当前卡片（重绘后由 renderGrid 的 .cur 负责，这里只补没重绘的情况）
+  document.querySelectorAll("#grid .acard.cur").forEach((el) => el.classList.remove("cur"));
+  if (!keepScroll) $("#detail .dbody").scrollTop = 0;
+}
+
+function closeDetail() {
+  DETAIL = null;
+  $("#detail").classList.remove("on");
+  document.querySelectorAll("#grid .acard.cur").forEach((el) => el.classList.remove("cur"));
+}
+
+function updatePromptPath(it) {
+  const rel = `${it.cat}/提示词/${it.stem || it.name.replace(/\.[^.]+$/, "")}.txt`;
+  $("#dPath").textContent = (it.hasPrompt ? "已存 · " : "存到 · ") + rel;
+  $("#dPath").title = rel;
+}
+
+function setPromptDirty(on) {
+  const b = $("#dSavePrompt");
+  b.textContent = on ? "保存提示词 •" : "保存提示词";
+  b.classList.toggle("dirty", !!on);
+}
+
+$("#dPrompt").addEventListener("input", () => setPromptDirty(true));
+$("#dClose").onclick = closeDetail;
+
+async function savePrompt() {
+  const it = DETAIL;
+  if (!it) return;
+  const text = $("#dPrompt").value;
+  const btn = $("#dSavePrompt");
+  btn.disabled = true;
+  const old = btn.textContent;
+  btn.textContent = "保存中…";
+  const r = await fetch("/drama3/api/library/prompt", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ rel: it.rel, prompt: text }),
+  }).then((x) => x.json()).catch(() => null);
+  btn.disabled = false;
+  if (r?.ok) {
+    it.prompt = r.prompt || "";
+    it.hasPrompt = !!r.hasPrompt;
+    setPromptDirty(false);
+    updatePromptPath(it);
+    toast(r.hasPrompt ? `提示词已保存 · ${r.txt}` : "提示词已清空（txt 已删）");
+    dbg("9 提示词已存", it.rel, (r.prompt || "").length);
+  } else {
+    btn.textContent = old;
+    toast(r?.error || "提示词保存失败", true);
+  }
+}
+$("#dSavePrompt").onclick = savePrompt;
+
+/* 删除：图 + 同名提示词一起删 */
+function deleteItem(it) {
+  if (!it) return;
+  if (!window.confirm(`删除素材「${it.name}」？\n\n· 图片：${it.rel}\n· 提示词：${it.cat}/提示词/${it.stem}.txt（有就一起删）\n\n不影响短剧项目里的资产图，删了不能恢复。`)) return;
+  fetch("/drama3/api/library/delete", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ rel: it.rel }),
+  }).then((x) => x.json()).catch(() => null).then((r) => {
+    if (r?.ok) {
+      SEL.delete(it.rel);
+      if (DETAIL?.rel === it.rel) closeDetail();
+      toast("已删除");
+      load();
+    } else toast("删除失败", true);
+  });
+}
+$("#dDelete").onclick = () => deleteItem(DETAIL);
+
+/* 换图：分类 / 文件名 / 提示词都不动，只覆盖图片内容 */
+$("#dReplace").onclick = () => {
+  if (!DETAIL) return;
+  $("#replaceIn").dataset.rel = DETAIL.rel;
+  $("#replaceIn").value = "";
+  $("#replaceIn").click();
 };
-$("#fileIn").onchange = async () => {
-  const files = Array.from($("#fileIn").files || []);
-  if (!files.length) return;
-  const cat = $("#fileIn").dataset.cat || "其他";
-  dbg("4 上传开始", cat, files.length);
+$("#replaceIn").onchange = async () => {
+  const it = DETAIL;
+  const f = ($("#replaceIn").files || [])[0];
+  if (!it || !f) return;
+  const fd = new FormData();
+  fd.append("rel", it.rel);
+  fd.append("file", f, f.name);
+  const btn = $("#dReplace");
+  btn.disabled = true;
+  btn.textContent = "替换中…";
+  try {
+    const r = await fetch("/drama3/api/library/replace", { method: "POST", body: fd })
+      .then((x) => x.json()).catch(() => null);
+    if (!r?.ok) throw new Error(r?.error || "替换失败");
+    toast(`已替换「${it.name}」的图（提示词保留）`);
+    dbg("10 已替换图片", it.rel);
+    await load();
+  } catch (err) {
+    toast("替换失败：" + (err?.message || err), true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "替换";
+    $("#replaceIn").value = "";
+  }
+};
+
+/* ───────────────── 添加素材：分类 + 提示词（选填）+ 选图 ───────────────── */
+let ADD_FILES = [];
+function openAddDlg() {
+  ADD_FILES = [];
+  $("#fileIn").value = "";
+  $("#addFiles").textContent = "还没选";
+  $("#addPrompt").value = "";
+  const sel = $("#addCat");
+  sel.innerHTML = CATS.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("")
+    || `<option value="其他">其他</option>`;
+  sel.value = CUR === "全部" ? (CATS.includes("其他") ? "其他" : CATS[0] || "其他") : CUR;
+  $("#addHint").innerHTML = "提示词选填：会存成 <b>分类文件夹/提示词/素材名.txt</b>，" +
+    "跟素材同名；留空就不建 txt。";
+  $("#addDlg").classList.add("on");
+  dbg("4 打开添加素材窗", sel.value);
+}
+$("#uploadBtn").onclick = openAddDlg;
+$("#addPick").onclick = () => $("#fileIn").click();
+$("#fileIn").onchange = () => {
+  ADD_FILES = Array.from($("#fileIn").files || []);
+  $("#addFiles").textContent = ADD_FILES.length
+    ? `${ADD_FILES.length} 张：${ADD_FILES.map((f) => f.name).join("、")}`
+    : "还没选";
+  dbg("5 选图", ADD_FILES.length);
+};
+$("#addDlgX").onclick = $("#addCancel").onclick = () => $("#addDlg").classList.remove("on");
+$("#addDlg").onclick = (e) => { if (e.target.id === "addDlg") $("#addDlg").classList.remove("on"); };
+
+$("#addSave").onclick = async () => {
+  if (!ADD_FILES.length) { toast("先选图片", true); $("#addPick").focus(); return; }
+  const cat = $("#addCat").value || "其他";
+  const prompt = $("#addPrompt").value.trim();
+  const btn = $("#addSave");
+  btn.disabled = true;
+  btn.textContent = "上传中…";
   const fd = new FormData();
   fd.append("category", cat);
-  for (const f of files) fd.append("file", f, f.name);
-  const btn = $("#uploadBtn");
-  const old = btn.textContent;
-  btn.disabled = true; btn.textContent = "上传中…";
+  if (prompt) fd.append("prompt", prompt);
+  for (const f of ADD_FILES) fd.append("file", f, f.name);
   try {
     const r = await fetch("/drama3/api/library/upload", { method: "POST", body: fd })
       .then((x) => x.json()).catch(() => null);
     if (!r?.ok) throw new Error(r?.error || "上传失败");
-    toast(`已传 ${r.items.length} 张到「${cat}」`);
-    dbg("5 上传完成", r.items.map((x) => x.rel));
-    load();
+    toast(`已添加 ${r.items.length} 张到「${cat}」${prompt ? "（含提示词）" : ""}`);
+    dbg("6 上传完成", r.items.map((x) => x.rel));
+    $("#addDlg").classList.remove("on");
+    CUR = cat;
+    await load();
+    if (r.items[0]) openDetail(ITEMS.find((x) => x.rel === r.items[0].rel) || r.items[0]);
   } catch (err) {
     toast("上传失败：" + (err?.message || err), true);
   } finally {
-    btn.disabled = false; btn.textContent = old;
-    $("#fileIn").value = "";
+    btn.disabled = false;
+    btn.textContent = "保存";
   }
 };
 
@@ -294,7 +538,7 @@ async function replaceAsset(rel) {
     const r = await fetch("/drama3/api/asset/replace", { method: "POST", body: fd })
       .then((x) => x.json()).catch(() => null);
     if (!r?.ok) throw new Error(r?.error || "替换失败");
-    dbg("6 已替换资产", TARGET.name || TARGET.id, rel);
+    dbg("11 已替换资产", TARGET.name || TARGET.id, rel);
     toast(`已替换资产「${TARGET.name || TARGET.id}」的图`);
     postHost({ type: "drama3_asset_replaced", project: TARGET.project, name: TARGET.name, rel });
     // 换完就把素材库收起来（用户要求：点「添加到资产」后就关闭），
@@ -323,6 +567,8 @@ document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   const a = document.activeElement;
   if (a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA")) { a.blur(); return; }
+  if ($("#addDlg").classList.contains("on")) { $("#addDlg").classList.remove("on"); return; }
+  if (DETAIL) { closeDetail(); return; }
   closeSelf();
 });
 
@@ -332,7 +578,6 @@ if (TARGET) {
   dbg("0 资产替换模式", TARGET);
 }
 
-/* 按住顶栏空白处拖动整个素材库浮窗：真正移动窗口的是父页面，这里只递按下坐标 */
 /* 顶栏拖动：整段手势由 iframe 自己接，每帧把顶层页面坐标发给父页（同 panel.html）。 */
 let topDragStop = null;
 (function initTopDrag() {
