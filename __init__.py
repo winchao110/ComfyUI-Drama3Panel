@@ -417,6 +417,17 @@ _PROMPT_DIR = "提示词"
 _WF_DIR = "工作流"
 _POST_RE = re.compile(r"^post\s*(\d+)$", re.I)
 _POST_BOARD_RE = re.compile(r"^(post\s*\d+)board\.json$", re.I)
+# 「这一部分存在」的其他证据：剧本 txt / 提示词 txt / 工作流 json。
+# 认得多一点是为了「从别处拷过来的项目」——只拷了剧本没拷 board.json 也能列出来，
+# 用户 2026-12-07 明确要求宽松识别：放进本 output、格式对得上就得能读。
+_POST_FILE_RES = (
+    _POST_BOARD_RE,
+    re.compile(r"^(post\s*\d+)剧本\.(txt|md)$", re.I),
+    re.compile(r"^(post\s*\d+)提示词\.txt$", re.I),
+    re.compile(r"^(post\s*\d+)(资产|视频)\.json$", re.I),
+)
+# 老布局（文件直接放项目根）的识别依据
+_LEGACY_ROOT_FILES = ("board.json", "剧本.txt", "剧本.md", "提示词.txt")
 
 SCRIPT_TXT = "剧本.txt"
 PROMPT_TXT = "提示词.txt"
@@ -501,20 +512,31 @@ class PostPaths:
 
 
 def list_posts(pdir: str) -> list:
-    """这部剧有哪几个部分（[1, 2, …]）。老项目没 剧本/ 目录算 1 个。"""
+    """这部剧有哪几个部分（[1, 2, …]）。
+
+    宽松识别（用户 2026-12-07 要求：从别处拷来的项目，格式一致就该读得出来）：
+    剧本 / 提示词 / 工作流 三个目录里，只要出现 PostN 的 board、剧本、提示词、
+    资产工作流、视频工作流任一个文件，就算有这一部分 —— 不要求 board.json 齐全。
+    老布局（文件直接放项目根）算 1 个部分。
+    """
     out = set()
-    d = os.path.join(pdir, _SCRIPT_DIR)
-    if os.path.isdir(d):
+    for sub in (_SCRIPT_DIR, _PROMPT_DIR, _WF_DIR):
+        d = os.path.join(pdir, sub)
+        if not os.path.isdir(d):
+            continue
         try:
-            for f in os.listdir(d):
-                m = _POST_BOARD_RE.match(f)
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for f in names:
+            for rx in _POST_FILE_RES:
+                m = rx.match(f)
                 if m:
                     no = post_no(m.group(1))
                     if no:
                         out.add(no)
-        except OSError:
-            pass
-    if not out and os.path.isfile(os.path.join(pdir, "board.json")):
+                    break
+    if not out and any(os.path.isfile(os.path.join(pdir, f)) for f in _LEGACY_ROOT_FILES):
         out.add(1)
     return sorted(out)
 
@@ -531,8 +553,34 @@ def _load_all_boards(pdir: str) -> list:
     return out
 
 
+def _has_media(d: str, exts) -> bool:
+    """这个目录里有没有指定扩展名的文件（只看一层）。"""
+    try:
+        for f in os.listdir(d):
+            if os.path.splitext(f)[1].lower() in exts and os.path.isfile(os.path.join(d, f)):
+                return True
+    except OSError:
+        pass
+    return False
+
+
 def _is_project(path: str) -> bool:
-    return bool(list_posts(path))
+    """这个目录算不算一个短剧项目（宽松判定）。
+
+    除了「有 PostN 的剧本/提示词/工作流」以外，只要目录里有 资产图/ 的图、
+    或者 视频/ 的片子，也算 —— 用户从别处拷项目过来、board.json 漏拷一个，
+    也不至于在面板里凭空消失（用户 2026-12-07 明确要求宽松）。
+    素材库、画布缓存这类目录没有这些结构，不会被误认。
+    """
+    if list_posts(path):
+        return True
+    adir = os.path.join(path, "资产图")
+    if os.path.isdir(adir) and _has_media(adir, _IMG_EXT):
+        return True
+    vdir = os.path.join(path, "视频")
+    if os.path.isdir(vdir) and _has_media(vdir, (".mp4", ".webm", ".mov", ".mkv")):
+        return True
+    return False
 
 
 def _proj_stamp(pdir: str) -> float:
