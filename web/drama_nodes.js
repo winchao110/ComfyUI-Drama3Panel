@@ -55,11 +55,17 @@ function injectStyle() {
     grid-auto-rows:1fr;gap:4px;overflow:hidden}
   .drmi-cell{position:relative;background:#0d0d10;border:1px solid #2c3140;border-radius:4px;
     overflow:hidden;cursor:pointer;min-height:44px;touch-action:none;
+    display:flex;flex-direction:column;
     -webkit-user-select:none;user-select:none}
   .drmi-cell:hover{border-color:#5b8cff}
-  /* contain：整张图完整显示在格里，不被裁切 */
-  .drmi-cell img{width:100%;height:100%;object-fit:contain;display:block;background:#0d0d10;
-    pointer-events:none;-webkit-user-drag:none}
+  /* contain：整张图完整显示在格里，不被裁切；下面留一行给分辨率 */
+  .drmi-cell img{flex:1 1 auto;min-height:0;width:100%;height:auto;object-fit:contain;
+    display:block;background:#0d0d10;pointer-events:none;-webkit-user-drag:none}
+  /* 图片框下沿：分辨率。scale/align 改了立刻换成缩放后的尺寸（蓝色 = 已被缩放） */
+  .drmi-res{flex:0 0 auto;height:14px;line-height:14px;text-align:center;font-size:9px;
+    font-family:ui-monospace,monospace;color:#828b9b;background:#15181f;
+    border-top:1px solid #232732;white-space:nowrap;overflow:hidden;letter-spacing:-.2px}
+  .drmi-res.scaled{color:#7aa2f7}
   .drmi-cell.filled{cursor:grab}
   .drmi-cell.dragging{opacity:.35;border-color:#5b8cff;border-style:dashed}
   .drmi-cell.drop-target{border-color:#6fd69a;border-style:dashed;box-shadow:inset 0 0 0 1px #6fd69a}
@@ -162,10 +168,56 @@ function mriDragSort(node, ev, from) {
   document.addEventListener("mouseup", onUp);
 }
 
+// 复刻后端 DramaMultiImageLoader._fit 的算法：界面显示的输出尺寸必须和实际输出一致，
+// 所以这里不另写一套「大概估算」，两个公式要同步改。
+function mriFitSize(w, h, scale, align) {
+  let nw = w, nh = h;
+  if (scale > 0) {
+    const ratio = Math.sqrt((scale * 1000000) / Math.max(1, w * h));
+    nw = Math.max(1, Math.round(w * ratio));
+    nh = Math.max(1, Math.round(h * ratio));
+  }
+  if (align > 1) {
+    nw = Math.max(align, Math.floor(nw / align) * align);
+    nh = Math.max(align, Math.floor(nh / align) * align);
+  }
+  return [nw, nh];
+}
+
+// 单张图该显示什么字：没缩放就写原图尺寸，被缩放就写输出尺寸（带 → 前缀）
+function mriResInfo(node, rel) {
+  const st = mriState(node);
+  const wh = st.sizes?.[rel];
+  if (!wh) return { text: "…", scaled: false, title: "正在读取图片尺寸" };
+  const [ow, oh] = wh;
+  const scale = Number(widgetValue(node, "scale")) || 0;
+  const align = parseInt(widgetValue(node, "align"), 10) || 1;
+  const [nw, nh] = mriFitSize(ow, oh, scale, align);
+  const changed = nw !== ow || nh !== oh;
+  return {
+    text: changed ? `→${nw}×${nh}` : `${ow}×${oh}`,
+    scaled: changed,
+    title: `原图 ${ow}×${oh}` + (changed ? ` → 输出 ${nw}×${nh}` : "（当前缩放不改变尺寸）"),
+  };
+}
+
+// 只刷新格子下沿的分辨率，不重建 DOM、不重取图片（拖缩放滑杆时每一下都会调到这里）
+function mriPaintRes(node) {
+  const st = mriState(node);
+  for (const c of st.cells || []) {
+    if (!c.res || !c.rel) continue;
+    const info = mriResInfo(node, c.rel);
+    if (c.res.textContent !== info.text) c.res.textContent = info.text;
+    c.res.classList.toggle("scaled", !!info.scaled);
+    c.res.title = info.title;
+  }
+}
+
 function paintMulti(node) {
   const d = node.__drmi?.box;
   if (!d) return;
   const st = mriState(node);
+  if (!st.sizes) st.sizes = {};
   const n = st.items.length;
   d.count.textContent = `参考图 ${n}/${DRMI_MAX}`;
   d.hint.textContent = n === 0
@@ -173,6 +225,7 @@ function paintMulti(node) {
     : (n >= DRMI_MAX ? "已满 9 张，删掉一张才能再加"
                      : "拖动缩略图可调整顺序，点右上角 × 删除");
   d.grid.innerHTML = "";
+  st.cells = [];
 
   // 渐进显示：0 张 -> 1 个空框；每加 1 张多 1 个空框；满 9 张就不再多画格子
   const cells = Math.min(DRMI_MAX, n + 1);
@@ -183,10 +236,30 @@ function paintMulti(node) {
     if (rel) {
       cell.classList.add("filled");
       const img = document.createElement("img");
-      img.src = "/drama3/api/multi/media?path=" + encodeURIComponent(rel) + "&t=" + Date.now();
       img.draggable = false;
+      img.src = "/drama3/api/multi/media?path=" + encodeURIComponent(rel) + "&t=" + Date.now();
       cell.appendChild(img);
       cell.title = rel + "（拖动可调整顺序，点右上角 × 删除）";
+
+      // 图片框下沿：分辨率。真实像素只能等图片解码完才知道（naturalWidth/Height），
+      // 读到就缓存进 st.sizes，后面换缩放参数直接算，不用再等图
+      const res = document.createElement("div");
+      res.className = "drmi-res";
+      cell.appendChild(res);
+      const entry = { rel, res };
+      st.cells.push(entry);
+      const info0 = mriResInfo(node, rel);
+      res.textContent = info0.text;
+      res.classList.toggle("scaled", !!info0.scaled);
+      res.title = info0.title;
+      const applySize = () => {
+        const w = img.naturalWidth || 0, h = img.naturalHeight || 0;
+        if (!w || !h) return;
+        st.sizes[rel] = [w, h];
+        mriPaintRes(node);
+      };
+      if (img.complete && img.naturalWidth) applySize();
+      else img.addEventListener("load", applySize, { once: true });
 
       const x = document.createElement("span");
       x.className = "x";
@@ -347,9 +420,15 @@ function buildMultiImageBox(node) {
     setTimeout(syncLayout, 0);
   };
   const origDraw = node.onDrawForeground;
+  let resTick = 0;
   node.onDrawForeground = function (ctx) {
     origDraw?.apply(this, arguments);
-    if (!this.flags?.collapsed) syncLayout();
+    if (this.flags?.collapsed) return;
+    syncLayout();
+    // 兜底：老工作流载入 / 脚本直接改参数时 widget.callback 可能不走，
+    // 每 400ms 校一次格子下沿的尺寸文字（文字没变时 mriPaintRes 内部不做任何写入）
+    const now = performance.now();
+    if (now - resTick > 400) { resTick = now; mriPaintRes(this); }
   };
   // DOM 区必须排在「缩放 / align」这两个原生参数之前：
   // 否则它会被布局挤到节点最底部，缩略图跑到参数下面还溢出到节点外。
@@ -359,6 +438,16 @@ function buildMultiImageBox(node) {
     ws.splice(at, 1);
     const before = ws.findIndex((x) => x.name === "scale");
     ws.splice(before < 0 ? ws.length : before, 0, dw);
+  }
+  // 缩放 / align 一改就立刻把每格下沿换成缩放后的尺寸，不用等节点重绘或轮到下一张
+  for (const w of node.widgets || []) {
+    if (w.name !== "scale" && w.name !== "align") continue;
+    const cb = w.callback;
+    w.callback = function (...args) {
+      const out = cb?.apply(this, args);
+      mriPaintRes(node);
+      return out;
+    };
   }
   paintMulti(node);
 }
