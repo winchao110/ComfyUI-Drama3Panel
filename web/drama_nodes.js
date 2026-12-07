@@ -78,7 +78,7 @@ function injectStyle() {
 const DRMI_MAX = 9;
 
 function mriState(node) {
-  if (!node.__drmi) node.__drmi = { items: [], autoLink: true };
+  if (!node.__drmi) node.__drmi = { items: [] };
   return node.__drmi;
 }
 
@@ -88,26 +88,6 @@ function mriSync(node, silent) {
   if (w) w.value = JSON.stringify(st.items);
   paintMulti(node);
   node.setDirtyCanvas?.(true, true);
-  if (!silent && st.autoLink) mriAutoLink(node);
-}
-
-// 把输出 0 已有的下游连线复制到新加的输出口，避免加图后还要手连一遍
-function mriAutoLink(node) {
-  try {
-    const first = (node.outputs?.[0]?.links || [])[0];
-    if (!first) return;
-    const link = app.graph.links[first];
-    if (!link) return;
-    const target = app.graph.getNodeById(link.target_id);
-    if (!target) return;
-    const st = mriState(node);
-    for (let i = 0; i < st.items.length && i < DRMI_MAX; i++) {
-      if ((node.outputs?.[i]?.links || []).length) continue;
-      node.connect(i, target, link.target_slot);
-    }
-  } catch (e) {
-    console.warn("[多图载入] 自动连线跳过", e);
-  }
 }
 
 // 指针位置落在哪个格子上（含缝隙就近吸附，返回格索引；离太远返回 null）
@@ -192,8 +172,6 @@ function paintMulti(node) {
     ? "还没有图片，点下面的框或把图片拖进来"
     : (n >= DRMI_MAX ? "已满 9 张，删掉一张才能再加"
                      : "拖动缩略图可调整顺序，点右上角 × 删除");
-  d.link.textContent = st.autoLink ? "关闭自动连线" : "开启自动连线";
-  d.link.classList.toggle("on", !!st.autoLink);
   d.grid.innerHTML = "";
 
   // 渐进显示：0 张 -> 1 个空框；每加 1 张多 1 个空框；满 9 张就不再多画格子
@@ -283,17 +261,12 @@ function buildMultiImageBox(node) {
   lib.textContent = "素材库";
   lib.title = "打开素材库，挑人物 / 场景 / 道具加到这个节点";
 
-  const link = document.createElement("button");
-  link.className = "drmi-btn on";
-  link.type = "button";
-  link.textContent = "关闭自动连线";
-
   const clear = document.createElement("button");
   clear.className = "drmi-btn";
   clear.type = "button";
   clear.textContent = "清空";
 
-  btns.append(lib, link, clear);
+  btns.append(lib, clear);
   hd.append(count, hint, btns);
 
   const grid = document.createElement("div");
@@ -313,9 +286,9 @@ function buildMultiImageBox(node) {
   });
 
   const st = mriState(node);
-  st.box = { count, hint, lib, link, grid, file };
+  st.box = { count, hint, lib, grid, file };
 
-  for (const el of [lib, link, clear]) {
+  for (const el of [lib, clear]) {
     el.addEventListener("pointerdown", (e) => e.stopPropagation());
     el.addEventListener("click", (e) => e.stopPropagation());
   }
@@ -325,10 +298,6 @@ function buildMultiImageBox(node) {
     const fn = window.__drama3_openLibrary;
     if (typeof fn === "function") fn("/drama3/library");
     else window.open("/drama3/library", "drama3_library", "width=1180,height=820");
-  });
-  link.addEventListener("click", () => {
-    st.autoLink = !st.autoLink;
-    paintMulti(node);
   });
   clear.addEventListener("click", () => {
     st.items = [];
@@ -342,7 +311,9 @@ function buildMultiImageBox(node) {
   });
 
   box.append(hd, grid, foot, file);
-  const dw = addDomWidget(node, "drmi_ui", box, 250);
+  // 高度给到 290：4 列 × 3 行（9 张）铺满时每格约 94×72，和截图一致。
+  // 小于这个值时网格会被压扁成细条（创建瞬间 Vue 只给 minHeight，不会自动撑满节点）
+  const dw = addDomWidget(node, "drmi_ui", box, 290);
 
   /* 新版节点内部是 CSS grid（col-span-2 grid-cols-subgrid）：9 个输出端口各占一行，
      会把 DOM 区整块挤到端口下方，节点头上留一大片空。
@@ -740,7 +711,9 @@ app.registerExtension({
 
       if (type === "DramaMultiImageLoader") {
         buildMultiImageBox(node);
-        node.setSize?.([430, 372]);   // 标题 + 图格区(250) + 缩放/align 两行
+        // 初始尺寸放宽放高（用户 2026-12-07 按截图定）：4 列缩略图一格约 94×72，
+        // 3 行铺满 9 张刚好，不用一进来就手动拉大
+        node.setSize?.([495, 385]);
         const iw = (node.widgets || []).find((x) => x.name === "images");
         if (iw) {
           iw.hidden = true;   // 只标记隐藏，别调 node.hideWidget —— 新版会把参数转成输入槽，节点上多出一个「图片」口
@@ -819,13 +792,22 @@ app.registerExtension({
         setTimeout(() => { restoreVideo(this); fetchVideoFor(this); }, 60);
       }
       if (type === "DramaLoadAssetImage") setTimeout(() => { dropNativePreview(this); fetchAssetFor(this); }, 120);
-      if (type === "DramaMultiImageLoader") setTimeout(() => {
-        try {
-          const w = (this.widgets || []).find((x) => x.name === "images");
-          const arr = JSON.parse(w?.value || "[]");
-          if (Array.isArray(arr)) { mriState(this).items = arr.slice(0, DRMI_MAX); paintMulti(this); }
-        } catch (e) {}
-      }, 80);
+      if (type === "DramaMultiImageLoader") {
+        // 老工作流存的还是老默认尺寸（430×372）就放大到新默认；
+        // 用户自己拉过的尺寸不动，免得每次打开都被改回去
+        const s = this.size || [];
+        if (Math.round(s[0]) === 430 && Math.round(s[1]) === 372) {
+          this.setSize?.([495, 385]);
+          this.setDirtyCanvas?.(true, true);
+        }
+        setTimeout(() => {
+          try {
+            const w = (this.widgets || []).find((x) => x.name === "images");
+            const arr = JSON.parse(w?.value || "[]");
+            if (Array.isArray(arr)) { mriState(this).items = arr.slice(0, DRMI_MAX); paintMulti(this); }
+          } catch (e) {}
+        }, 80);
+      }
       return r;
     };
 
