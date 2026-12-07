@@ -67,9 +67,29 @@
     line-height:1.65;color:var(--bodytx2);font-family:inherit;outline:none}
   #detail textarea:focus{background:var(--focusbg);border-color:var(--acc);
     box-shadow:0 0 0 3px rgba(59,109,240,.1)}
-  #detail .dft{flex:0 0 auto;display:flex;gap:8px;align-items:center}
-  #detail .dft .btn{height:32px;flex:1}
+  #detail .dft{flex:0 0 auto;display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  #detail .dft .btn{height:32px;width:100%}
   #detail .dft .dirty{font-weight:600}
+
+  /* ── 大图查看：点「放大」或详情卡小图弹出的浮层 ── */
+  #viewer{position:fixed;inset:0;z-index:70;display:none;align-items:center;justify-content:center;
+    padding:22px;background:rgba(10,13,18,.84)}
+  #viewer.on{display:flex}
+  #viewer .vbox{display:flex;flex-direction:column;max-width:100%;max-height:100%;
+    background:var(--panel);border:1px solid var(--line2);border-radius:12px;
+    box-shadow:var(--shadow-toast);overflow:hidden}
+  #viewer .vhd{flex:0 0 auto;height:40px;display:flex;align-items:center;gap:10px;
+    padding:0 6px 0 13px;border-bottom:1px solid var(--line)}
+  #viewer .vhd b{font-size:12.5px;font-weight:600;color:var(--tx);
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:60vw}
+  #viewer .vhd .vmeta{font-size:11px;color:var(--tx3);flex:0 0 auto}
+  #viewer .vhd .vx{margin-left:auto;width:28px;height:28px;border:0;border-radius:7px;
+    background:transparent;color:var(--tx3);font-size:15px;cursor:pointer;flex:0 0 auto}
+  #viewer .vhd .vx:hover{background:var(--hover3);color:var(--tx)}
+  #viewer .vbody{flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center;
+    background:var(--thumb);padding:10px}
+  #viewer .vbody img{max-width:calc(92vw - 60px);max-height:calc(88vh - 90px);
+    object-fit:contain;display:block}
 
   /* ── 添加素材弹窗 ── */
   #addDlg{position:fixed;inset:0;background:rgba(20,24,32,.5);z-index:55;display:none;
@@ -136,7 +156,6 @@
           <input type="file" id="fileIn" multiple accept="image/*" hidden>
           <input type="file" id="replaceIn" accept="image/*" hidden>
           <span class="right" id="tipText"></span>
-          <button class="btn" id="clearPick">取消选择</button>
           <button class="btn pri" id="addBtn" disabled>添加到节点</button>
         </div>
         <div class="agrid" id="grid"></div>
@@ -154,12 +173,26 @@
         </div>
         <div class="plabel"><b>提示词</b><span class="path" id="dPath"></span></div>
         <textarea id="dPrompt" spellcheck="false" placeholder="这个素材的提示词（选填），存成同名的 txt"></textarea>
-        <div class="dft"><button class="btn pri" id="dSavePrompt">保存提示词</button></div>
+        <div class="dft">
+          <button class="btn pri" id="dSavePrompt">保存</button>
+          <button class="btn" id="dCopyPrompt" title="把上面这段提示词复制到剪贴板">复制</button>
+        </div>
       </div>
     </aside>
   </div>
 </div>
 <div id="toast"></div>
+
+<!-- 大图查看：点「放大」或详情卡小图弹出，点背景 / ✕ / Esc 关闭 -->
+<div id="viewer">
+  <div class="vbox">
+    <div class="vhd">
+      <b id="vTitle"></b><span class="vmeta" id="vMeta"></span>
+      <button class="vx" id="vClose" title="关闭（Esc）">✕</button>
+    </div>
+    <div class="vbody"><img id="vImg" alt=""></div>
+  </div>
+</div>
 
 <!-- 添加素材：分类 + 提示词（选填）+ 选图 -->
 <div id="addDlg">
@@ -279,30 +312,28 @@ function renderGrid() {
     const d = document.createElement("div");
     d.className = "acard" + (SEL.has(it.rel) ? " sel" : "") + (DETAIL?.rel === it.rel ? " cur" : "");
     d.innerHTML = `
-      <div class="thumb" title="${esc(it.name)}　点一下看大图 / 改提示词">
+      <div class="thumb" title="${esc(it.name)}　点一下看详情 / 改提示词">
         <span class="tag ${kind}">${esc(it.cat)}</span><span class="tick">✓</span>
         <img src="${it.url}&t=${it.mtime || 0}" loading="lazy" alt="${esc(it.name)}">
       </div>
       <div class="imgops">
-        <button class="pick">${SEL.has(it.rel) ? "取消选择" : "选择"}</button>
-        <button class="zoom" title="在右侧打开这张卡：换图 / 删除 / 写提示词">放大</button>
+        <button class="pick">${!TARGET && SEL.has(it.rel) ? "取消选择" : "选择"}</button>
+        <button class="zoom" title="查看大图">放大</button>
       </div>
       <div class="aname"><b title="${esc(it.name)}">${esc(it.name)}</b>
         <span class="kb">${(it.size / 1024).toFixed(0)} KB</span></div>`;
 
-    const pick = () => {
-      if (TARGET) {
-        // 换资产图：一次只认一张，点第二张就顶掉第一张
-        if (SEL.has(it.rel)) SEL.delete(it.rel);
-        else { SEL.clear(); SEL.add(it.rel); }
-      } else if (SEL.has(it.rel)) SEL.delete(it.rel);
+    const pick = (btn) => {
+      // 短剧资产模式：点「选择」就等于「添加到资产」——直接把这张图换过去，不用再点确认
+      if (TARGET) { replaceAsset(it.rel, btn); return; }
+      if (SEL.has(it.rel)) SEL.delete(it.rel);
       else SEL.add(it.rel);
       dbg("3 选择", Array.from(SEL));
       renderGrid(); updateInfo();
     };
     d.querySelector(".thumb").onclick = () => openDetail(it);
-    d.querySelector(".zoom").onclick = (e) => { e.stopPropagation(); openDetail(it); };
-    d.querySelector(".pick").onclick = (e) => { e.stopPropagation(); pick(); };
+    d.querySelector(".zoom").onclick = (e) => { e.stopPropagation(); openViewer(it); };
+    d.querySelector(".pick").onclick = (e) => { e.stopPropagation(); pick(e.currentTarget); };
     box.appendChild(d);
   });
 }
@@ -311,14 +342,33 @@ function updateInfo() {
   $("#pickTip").textContent = `已选 ${SEL.size} 张`;
   $("#addBtn").disabled = SEL.size === 0;
   if (TARGET) {
-    $("#pickTip").innerHTML = `目标资产 <b>${esc(TARGET.name || TARGET.id)}</b> · 已选 ${SEL.size} 张`;
+    // 资产模式没有「先选再确认」这一步：点「选择」就换图，两个按钮都收起来
+    $("#pickTip").innerHTML = `目标资产 <b>${esc(TARGET.name || TARGET.id)}</b> · 点「选择」直接替换`;
+    $("#addBtn").style.display = "none";
     $("#addBtn").textContent = "添加到资产";
-    $("#tipText").textContent = "选一张图替换这个资产的资产图";
+    $("#tipText").textContent = "点卡片上的「选择」，直接换成这个资产的图";
   } else {
+    $("#addBtn").style.display = "";
     $("#addBtn").textContent = SEL.size ? `添加 ${SEL.size} 张到节点` : "添加到节点";
     $("#tipText").textContent = "";
   }
 }
+
+/* ───────────────── 大图查看：点「放大」/ 详情卡小图就看原图 ───────────────── */
+function openViewer(it) {
+  if (!it) return;
+  $("#vTitle").textContent = it.name;
+  $("#vTitle").title = it.rel;
+  $("#vMeta").textContent = `${it.cat} · ${(it.size / 1024).toFixed(0)} KB`;
+  $("#vImg").src = it.url + "&t=" + (it.mtime || Date.now());
+  $("#vImg").alt = it.name;
+  $("#viewer").classList.add("on");
+  dbg("12 看大图", it.rel);
+}
+function closeViewer() { $("#viewer").classList.remove("on"); }
+$("#vClose").onclick = closeViewer;
+$("#viewer").onclick = (e) => { if (e.target.id === "viewer") closeViewer(); };
+
 
 /* ───────────────── 右侧详情卡：标题 / 小图 / 替换·删除 / 提示词 ───────────────── */
 function openDetail(it, keepScroll) {
@@ -351,12 +401,14 @@ function updatePromptPath(it) {
 
 function setPromptDirty(on) {
   const b = $("#dSavePrompt");
-  b.textContent = on ? "保存提示词 •" : "保存提示词";
+  b.textContent = on ? "保存 •" : "保存";
   b.classList.toggle("dirty", !!on);
 }
 
 $("#dPrompt").addEventListener("input", () => setPromptDirty(true));
 $("#dClose").onclick = closeDetail;
+// 详情卡的小图点一下也能看大图
+$("#dImg").onclick = () => { if (DETAIL) openViewer(DETAIL); };
 
 async function savePrompt() {
   const it = DETAIL;
@@ -384,6 +436,28 @@ async function savePrompt() {
   }
 }
 $("#dSavePrompt").onclick = savePrompt;
+
+/* 复制：优先用剪贴板 API；被浏览器拦（内嵌 iframe 权限）就退回隐藏 textarea + execCommand */
+async function copyPrompt() {
+  const text = $("#dPrompt").value;
+  if (!text) { toast("提示词是空的，没东西可复制", true); return; }
+  let ok = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    ok = true;
+  } catch (e) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.cssText = "position:fixed;left:-9999px;top:0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { ok = document.execCommand("copy"); } catch (e2) { ok = false; }
+    ta.remove();
+  }
+  dbg("9b 复制提示词", ok, text.length, "字");
+  toast(ok ? `已复制提示词 · ${text.length} 字` : "复制失败，请手动选中复制", !ok);
+}
+$("#dCopyPrompt").onclick = copyPrompt;
 
 /* 删除：图 + 同名提示词一起删 */
 function deleteItem(it) {
@@ -516,15 +590,13 @@ async function createCat() {
 $("#newCatOk").onclick = createCat;
 $("#newCatIn").addEventListener("keydown", (e) => { if (e.key === "Enter") createCat(); });
 
-/* 取消选择 / 回传给打开它的多图载入节点 */
-$("#clearPick").onclick = () => { SEL.clear(); renderGrid(); updateInfo(); };
-
-/* 换资产图：选了 1 张就直接覆盖短剧资产的资产图（跟节点多选加图是两条路） */
-async function replaceAsset(rel) {
-  const btn = $("#addBtn");
-  const old = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = "替换中…";
+/* 资产模式：点卡片上的「选择」就换资产图（没有「先选好再确认」那一步了） */
+let replacing = false;
+async function replaceAsset(rel, btn) {
+  if (replacing) return;
+  replacing = true;
+  const old = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "替换中…"; }
   try {
     const resp = await fetch(`/drama3/api/library/media?path=${encodeURIComponent(rel)}`);
     if (!resp.ok) throw new Error("素材读不出来");
@@ -541,33 +613,36 @@ async function replaceAsset(rel) {
     dbg("11 已替换资产", TARGET.name || TARGET.id, rel);
     toast(`已替换资产「${TARGET.name || TARGET.id}」的图`);
     postHost({ type: "drama3_asset_replaced", project: TARGET.project, name: TARGET.name, rel });
-    // 换完就把素材库收起来（用户要求：点「添加到资产」后就关闭），
-    // 先让 toast 和父页刷新走一趟，再关窗
+    // 换完就把素材库收起来，先让 toast 和父页刷新走一趟再关窗
     setTimeout(closeSelf, 260);
+    // 万一没关成（独立弹窗被浏览器拦 / 父页没接关闭）也别让按钮一直卡在「替换中…」
+    setTimeout(() => { if (btn) { btn.disabled = false; btn.textContent = old; } }, 1200);
   } catch (err) {
     console.warn("[素材库] 替换失败", err);
     toast("替换失败：" + (err?.message || err), true);
+    if (btn) { btn.disabled = false; btn.textContent = old; }
   } finally {
-    btn.disabled = false;
-    btn.textContent = old;
+    replacing = false;
   }
 }
 
 $("#addBtn").onclick = () => {
   const paths = Array.from(SEL);
   if (!paths.length) return;
-  if (TARGET) { replaceAsset(paths[0]); return; }
+  if (TARGET) return;              // 资产模式没有这个按钮（点「选择」直接换图）
   dbg("7 回传节点", paths.length);
   postHost({ type: "drama3_library_pick", paths });
   toast(`已加入节点 · ${paths.length} 张`);
   setTimeout(closeSelf, 350);
 };
 
+
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   const a = document.activeElement;
   if (a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA")) { a.blur(); return; }
   if ($("#addDlg").classList.contains("on")) { $("#addDlg").classList.remove("on"); return; }
+  if ($("#viewer").classList.contains("on")) { closeViewer(); return; }
   if (DETAIL) { closeDetail(); return; }
   closeSelf();
 });
