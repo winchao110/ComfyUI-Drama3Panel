@@ -2288,6 +2288,88 @@ async def _api_library_delete(request):
     return web.json_response({"ok": True})
 
 
+# --------------------------------------------------------------------------- #
+# 窗口几何记忆：短剧面板 / 素材库两个浮窗的大小 + 位置
+# --------------------------------------------------------------------------- #
+# 为什么还要存服务端（前端已经有一份 localStorage）：
+#   localStorage 是按「协议 + 主机 + 端口」隔离的，换端口（8188 → 8189）、
+#   换浏览器、清缓存、换实例，那份额外的窗口布局就全丢了，用户每次都得重新拖。
+#   存到插件目录下的 win_geom.json，语义就是「这个 ComfyUI 实例记住自己这两个窗口」，
+#   与是谁、从哪个端口打开无关。localStorage 继续留着当**即时缓存**：
+#   打开时同步读到，先把窗口摆到位，不用等接口回来才闪一下。
+WIN_GEOM_FILE = os.path.join(NODE_DIR, "win_geom.json")
+_WIN_SLOTS = ("panel", "lib")
+
+
+def _clean_geom(g):
+    """把一份几何洗成 {w,h,left,top,ts}；不合法返回 None。left/top 允许是负数（窗口可以有一部分在视口外）。"""
+    if not isinstance(g, dict):
+        return None
+    try:
+        w = int(round(float(g.get("w") or 0)))
+        h = int(round(float(g.get("h") or 0)))
+        left = int(round(float(g.get("left") or 0)))
+        top = int(round(float(g.get("top") or 0)))
+        ts = int(g.get("ts") or 0)
+    except (TypeError, ValueError):
+        return None
+    if w < 200 or h < 200 or w > 20000 or h > 20000:
+        return None
+    return {"w": w, "h": h, "left": left, "top": top, "ts": ts}
+
+
+def load_win_geom() -> dict:
+    out = {k: None for k in _WIN_SLOTS}
+    try:
+        with open(WIN_GEOM_FILE, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception:  # noqa: BLE001 —— 文件没有/坏了都当没存过
+        return out
+    if isinstance(data, dict):
+        for k in _WIN_SLOTS:
+            g = _clean_geom(data.get(k))
+            if g:
+                out[k] = g
+    return out
+
+
+def save_win_geom(which: str, geom: dict) -> dict:
+    cur = load_win_geom()
+    cur[which] = geom
+    try:
+        os.makedirs(NODE_DIR, exist_ok=True)
+        tmp = WIN_GEOM_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(cur, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, WIN_GEOM_FILE)
+    except OSError as err:
+        print(f"[drama3][窗口] 几何写不进去：{err}")
+    return cur
+
+
+@routes.get("/drama3/api/win")
+async def _api_win_get(request):
+    return web.json_response({"ok": True, **load_win_geom()})
+
+
+@routes.post("/drama3/api/win")
+async def _api_win_post(request):
+    """存一个窗口的几何。前端用 sendBeacon 在关页面时也会打过来，所以这里对 body 宽松点。"""
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": "body 不是 JSON"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"ok": False, "error": "body 不是对象"}, status=400)
+    which = "lib" if (body.get("which") or "panel") == "lib" else "panel"
+    geom = _clean_geom(body.get("geom"))
+    if not geom:
+        return web.json_response({"ok": False, "error": "geom 不合法"}, status=400)
+    cur = save_win_geom(which, geom)
+    print(f"[drama3][窗口] 记住 {which} = {geom}")
+    return web.json_response({"ok": True, **cur})
+
+
 @routes.get("/drama3/ui")
 async def _ui(request):
     path = os.path.join(NODE_DIR, "web", "panel.html")

@@ -13,7 +13,10 @@
  *
  * 窗口形态（2026-12-06 用户要求）：浮窗可以拖拉改大小。
  *   容器用绝对定位 + 显式 px 几何，八条边/角各挂一个拖拽热区；
- *   松手时把 w/h/left/top 存进 localStorage（drama3.winSize），下次打开还是这个大小。
+ *   松手时把 w/h/left/top 记下来，下次打开还是这个大小、这个位置。
+ *   记忆存两份（2026-12-07 用户要求「每次使用都记住」）：
+ *     · localStorage —— 打开时同步读到，先把窗口摆好，不闪一下；
+ *     · 后端 /drama3/api/win（插件目录 win_geom.json）—— 换端口/换浏览器/清缓存也不丢。
  *   拖动过程中把 iframe 的 pointer-events 关掉，否则鼠标一进 iframe 父页就收不到 mousemove。
  */
 import { app } from "../../scripts/app.js";
@@ -29,11 +32,82 @@ let overlay = null;
 let frame = null;
 let wrapEl = null;
 let btnEl = null;
-let geom = null;         // {w,h,left,top}
+let geom = null;         // {w,h,left,top,ts}
 let maxed = false;       // 面板是否处于「铺满」状态
 let geomBeforeMax = null;// 铺满之前的窗口几何，还原时用
 // 面板刚打开/还在加载时 postMessage 可能丢，先记下来等 iframe onload 补发
 let pendingProject = "";
+
+/* ───────────── 几何持久化：localStorage（即时） + 后端（跨端口/浏览器） ───────────── */
+
+const WIN_API = "/drama3/api/win";
+let srvWin = { panel: null, lib: null };   // 后端存的那两份，页面加载后拉一次
+
+function geomTs(g) {
+  return Number(g && g.ts) || 0;
+}
+
+/** 从 localStorage 与后端两份里挑新的那份；都没有 → null。 */
+function newestGeom(localKey, srv) {
+  let local = null;
+  try { local = JSON.parse(localStorage.getItem(localKey) || "null"); } catch (e) { local = null; }
+  const okLocal = local && Number(local.w) > 0 && Number(local.h) > 0 ? local : null;
+  const okSrv = srv && Number(srv.w) > 0 && Number(srv.h) > 0 ? srv : null;
+  if (okLocal && okSrv) return geomTs(okLocal) >= geomTs(okSrv) ? okLocal : okSrv;
+  return okLocal || okSrv;
+}
+
+/** 页面加载时拉一次后端几何（老后端没这个接口就静默跳过，只用 localStorage）。 */
+async function pullWindowGeom() {
+  try {
+    const r = await fetch(WIN_API, { cache: "no-store" });
+    if (!r.ok) return;
+    const j = await r.json();
+    srvWin = { panel: j.panel || null, lib: j.lib || null };
+    if (window.__D3_DEBUG) console.log("[drama3] 后端窗口几何", srvWin);
+  } catch (e) { /* 忽略 */ }
+}
+
+/** 把一份几何推到后端；beacon=true 时用 sendBeacon（关页面时也能发出去）。 */
+function pushWindowGeom(which, g, beacon) {
+  if (!g) return;
+  const body = JSON.stringify({
+    which,
+    geom: { w: g.w, h: g.h, left: g.left, top: g.top, ts: geomTs(g) || Date.now() },
+  });
+  try {
+    if (beacon && navigator.sendBeacon) {
+      navigator.sendBeacon(WIN_API, new Blob([body], { type: "application/json" }));
+      return;
+    }
+    fetch(WIN_API, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+      keepalive: true,
+    }).catch(() => { /* 存不上就只靠 localStorage */ });
+  } catch (e) { /* 同上 */ }
+}
+
+/** 记一份几何：localStorage 立刻写；soft=true（拖动/改大小过程中）只写本地，
+ *  松手/关闭时才发后端 —— 免得每动一像素打一次接口。 */
+function persistGeom(localKey, which, g, soft) {
+  if (!g) return;
+  g.ts = Date.now();
+  try { localStorage.setItem(localKey, JSON.stringify(g)); } catch (e) { /* 隐私模式 */ }
+  if (soft) return;
+  srvWin[which] = { ...g };
+  pushWindowGeom(which, g, false);
+}
+
+// 拖动/改大小过程中的节流软存：最多每 200ms 落一次 localStorage（防止浏览器被强杀丢最后一下）
+const liveAt = { panel: 0, lib: 0 };
+function liveSave(which, fn) {
+  const now = Date.now();
+  if (now - liveAt[which] < 200) return;
+  liveAt[which] = now;
+  fn(true);
+}
 
 function panelUrl(project) {
   const q = project ? `?project=${encodeURIComponent(project)}` : "";
@@ -79,17 +153,15 @@ function clampGeom(g, minW = MIN_W, minH = MIN_H, loose = false) {
 
 function loadGeom() {
   const d = defaultGeom();
-  try {
-    const s = JSON.parse(localStorage.getItem(STORE_SIZE) || "null");
-    if (s && Number(s.w) > 0 && Number(s.h) > 0) {
-      // 位置用宽松夹：用户拖到边上的位置，下次打开还应该在原处
-      return clampGeom({
-        w: s.w, h: s.h,
-        left: Number.isFinite(Number(s.left)) ? s.left : d.left,
-        top: Number.isFinite(Number(s.top)) ? s.top : d.top,
-      }, MIN_W, MIN_H, true);
-    }
-  } catch (e) { /* 存的坏了就当没存过 */ }
+  const s = newestGeom(STORE_SIZE, srvWin.panel);
+  if (s) {
+    // 位置用宽松夹：用户拖到边上的位置，下次打开还应该在原处
+    return clampGeom({
+      w: s.w, h: s.h,
+      left: Number.isFinite(Number(s.left)) ? s.left : d.left,
+      top: Number.isFinite(Number(s.top)) ? s.top : d.top,
+    }, MIN_W, MIN_H, true);
+  }
   return clampGeom(d);
 }
 
@@ -101,8 +173,9 @@ function applyGeom() {
   wrapEl.style.top = geom.top + "px";
 }
 
-function saveGeom() {
-  try { localStorage.setItem(STORE_SIZE, JSON.stringify(geom)); } catch (e) {}
+/** soft=true → 只写 localStorage（拖动过程中，防崩就先记一份）。 */
+function saveGeom(soft) {
+  persistGeom(STORE_SIZE, "panel", geom, soft);
 }
 
 /* ───────────── 最大化：铺满父窗口，再点还原回去 ─────────────
@@ -169,7 +242,8 @@ const PANEL_WIN = {
   get: () => geom,
   set: (g) => { geom = g; },
   apply: () => applyGeom(),
-  save: () => saveGeom(),
+  save: (soft) => saveGeom(soft),
+  live: () => liveSave("panel", saveGeom),
   frame: () => frame,
   minW: MIN_W,
   minH: MIN_H,
@@ -211,6 +285,7 @@ function startResize(dir, ev, win) {
 
     W.set(clampGeom({ w, h, left, top }, W.minW, W.minH));
     W.apply();
+    W.live();      // 过程中先落一份本地，防浏览器被强杀
   };
 
   const onUp = () => {
@@ -281,6 +356,7 @@ function startDrag(win, pageX, pageY) {
       left: start.left + dx, top: start.top + dy,
     }, W.minW, W.minH, true));
     W.apply();
+    W.live();      // 同上：拖动过程中先落本地
   };
 
   // 兜底：指针跑到 iframe 外面（窗口被拖小/拖出框）时事件回到父页
@@ -437,6 +513,8 @@ function openPanel(project) {
 
 function closePanel() {
   if (!overlay) return;
+  // 关之前把当前几何落一份（拖动/改大小若在 mouseup 前就关了，也不至于丢）
+  if (!maxed && geom) saveGeom(false);
   overlay.style.display = "none";
   if (btnEl) btnEl.classList.remove("drama3-on");
 }
@@ -499,7 +577,8 @@ const LIB_WIN = {
   get: () => libGeom,
   set: (g) => { libGeom = g; },
   apply: () => applyLibGeom(),
-  save: () => saveLibGeom(),
+  save: (soft) => saveLibGeom(soft),
+  live: () => liveSave("lib", saveLibGeom),
   frame: () => libFrame,
   minW: LIB_MIN_W,
   minH: LIB_MIN_H,
@@ -515,16 +594,14 @@ function defaultLibGeom() {
 
 function loadLibGeom() {
   const d = defaultLibGeom();
-  try {
-    const s = JSON.parse(localStorage.getItem(STORE_LIB_SIZE) || "null");
-    if (s && Number(s.w) > 0 && Number(s.h) > 0) {
-      return clampGeom({
-        w: s.w, h: s.h,
-        left: Number.isFinite(Number(s.left)) ? s.left : d.left,
-        top: Number.isFinite(Number(s.top)) ? s.top : d.top,
-      }, LIB_MIN_W, LIB_MIN_H, true);
-    }
-  } catch (e) { /* 存的坏了就当没存过 */ }
+  const s = newestGeom(STORE_LIB_SIZE, srvWin.lib);
+  if (s) {
+    return clampGeom({
+      w: s.w, h: s.h,
+      left: Number.isFinite(Number(s.left)) ? s.left : d.left,
+      top: Number.isFinite(Number(s.top)) ? s.top : d.top,
+    }, LIB_MIN_W, LIB_MIN_H, true);
+  }
   return clampGeom(d, LIB_MIN_W, LIB_MIN_H);
 }
 
@@ -536,8 +613,9 @@ function applyLibGeom() {
   libWrapEl.style.top = libGeom.top + "px";
 }
 
-function saveLibGeom() {
-  try { localStorage.setItem(STORE_LIB_SIZE, JSON.stringify(libGeom)); } catch (e) {}
+/** soft=true → 只写 localStorage（拖动过程中）。 */
+function saveLibGeom(soft) {
+  persistGeom(STORE_LIB_SIZE, "lib", libGeom, soft);
 }
 
 function buildLibraryOverlay() {
@@ -588,6 +666,8 @@ function openLibrary(url) {
 }
 
 function closeLibrary() {
+  // 同面板：关之前把几何落一份
+  if (!libMaxed && libGeom) saveLibGeom(false);
   if (libOverlay) libOverlay.style.display = "none";
 }
 
@@ -647,6 +727,17 @@ function mountButton() {
 app.registerExtension({
   name: "Drama3.Panel",
   async setup() {
+    // 先把后端记的窗口几何拉回来（两个浮窗打开时要按这份摆位）
+    pullWindowGeom();
+
+    // 关页面 / 刷新前最后落一份（sendBeacon，能发出去）
+    window.addEventListener("pagehide", () => {
+      try {
+        if (geom && !maxed) { geom.ts = Date.now(); localStorage.setItem(STORE_SIZE, JSON.stringify(geom)); pushWindowGeom("panel", geom, true); }
+        if (libGeom && !libMaxed) { libGeom.ts = Date.now(); localStorage.setItem(STORE_LIB_SIZE, JSON.stringify(libGeom)); pushWindowGeom("lib", libGeom, true); }
+      } catch (e) { /* 关页面了，失败也就算了 */ }
+    });
+
     // 菜单栏要等一轮渲染才在，最多重试 40 次（约 8 秒）
     let tries = 0;
     const timer = setInterval(() => {

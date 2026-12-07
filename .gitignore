@@ -12,3 +12,5 @@ __pycache__/
 .DS_Store
 Thumbs.db
 library_config.json
+# 窗口几何（面板/素材库两个浮窗的大小与位置）是每台机器每次拖出来的，不进仓库
+win_geom.json
