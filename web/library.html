@@ -20,6 +20,14 @@
     border-radius:7px;padding:0 8px;font-size:12px;color:var(--tx);outline:none;font-family:inherit}
   #newCatRow .btn{height:30px;padding:0 10px}
   #pickTip{font-size:12px;color:var(--tx3);white-space:nowrap}
+
+  /* ── 筛选栏里的素材库路径提示：告诉用户文件夹在哪、可以自己拷图进来 ── */
+  #pathHint{flex:1 1 300px;min-width:0;display:flex;align-items:center;flex-wrap:wrap;gap:4px;
+    font-size:11.5px;color:var(--tx3);line-height:1.5}
+  #pathHint code{font-family:ui-monospace,Consolas,"Courier New",monospace;font-size:11px;
+    color:var(--tx2);background:var(--sunk);border:1px solid var(--line2);border-radius:5px;
+    padding:1px 6px;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+  #pathHint em{font-style:normal;color:var(--tx3)}
   .acard.sel{border-color:var(--acc-line);box-shadow:0 0 0 2px var(--acc-soft)}
   .acard.cur{border-color:var(--acc-line)}
   .thumb{cursor:pointer}
@@ -129,7 +137,7 @@
 <div style="display:flex;flex-direction:column;height:100%">
   <div id="top">
     <div id="logo"><span class="dot">🎬</span>短剧素材库</div>
-    <span id="pathTip">output/_短剧素材库</span>
+    <span id="pathTip">input\_短剧素材库</span>
     <div class="sp"></div>
     <span id="pickTip">已选 0 张</span>
     <button class="btn ghost" id="refreshBtn" title="重新读取素材库">刷新</button>
@@ -155,6 +163,8 @@
           <button class="btn pri" id="uploadBtn">⬆ 添加素材</button>
           <input type="file" id="fileIn" multiple accept="image/*" hidden>
           <input type="file" id="replaceIn" accept="image/*" hidden>
+          <span id="pathHint">素材库路径：<code id="pathCode">ComfyUI\input\_短剧素材库</code>
+            <em>也可以手动复制图片到此文件夹，然后刷新素材库</em></span>
           <span class="right" id="tipText"></span>
           <button class="btn pri" id="addBtn" disabled>添加到节点</button>
         </div>
@@ -274,7 +284,14 @@ async function load() {
   if (!r?.ok) { toast("素材库读取失败", true); return; }
   CATS = r.categories || [];
   ITEMS = r.items || [];
-  dbg("1 载入完成", "分类", CATS.length, "素材", ITEMS.length);
+  // 路径以服务端为准，前端不硬编码（改目录不用再动两个地方）
+  if (r.rootLabel) {
+    $("#pathCode").textContent = r.rootLabel;
+    $("#pathCode").title = r.root || r.rootLabel;
+    if (!TARGET) $("#pathTip").textContent = r.rootLabel.replace(/^ComfyUI\\/, "");
+  }
+  if (r.swept) toast(`根目录里的 ${r.swept} 张图已自动归到「其他」分类`);
+  dbg("1 载入完成", "分类", CATS.length, "素材", ITEMS.length, "根目录", r.root || "");
   renderCats(); renderGrid(); updateInfo();
   // 详情卡跟着刷新（换图 / 存提示词之后要看到新内容），素材没了就收起来
   if (DETAIL) {

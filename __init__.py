@@ -38,7 +38,12 @@ NODE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEB_DIRECTORY = "./web"
 
 DEFAULT_ROOT = os.path.join(BASE, "output")      # 项目就在 ComfyUI 的 output/<剧名>
-LIB_DIR = os.path.join(DEFAULT_ROOT, "_短剧素材库")   # 素材库：人物/场景/道具/其他
+# 素材库放到 input 下（用户 2026-12-07 要求）：这个文件夹可以直接手动拷图进去，
+# 然后在素材库页面点「刷新」就能看到
+LIB_DIR = os.path.join(BASE, "input", "_短剧素材库")
+LIB_DIR_LABEL = "ComfyUI\\input\\_短剧素材库"      # 界面上显示的路径文案
+# 老位置（output 下）：首次访问新位置时自动把里面的素材搬过来，别让已有的库凭空消失
+LIB_DIR_LEGACY = os.path.join(DEFAULT_ROOT, "_短剧素材库")
 # 多图载入节点「点 + 上传」的落点：只是给节点自己传下游用的临时图，
 # **不进素材库**（用户 2026-12-06 明确要求：节点加载的图不要污染分类）
 DRMI_DIR = os.path.join(DEFAULT_ROOT, "_多图载入上传")
@@ -535,10 +540,68 @@ def find_project(name: str) -> str:
     raise FileNotFoundError(f"没找到短剧项目「{safe}」")
 
 
+_lib_migrated = False
+
+
+def _migrate_library_once():
+    """素材库从 output 搬到 input 后，老库里的素材一次性搬过来（只搬一次，新位置已有内容就不动）。"""
+    global _lib_migrated
+    if _lib_migrated:
+        return
+    _lib_migrated = True
+    try:
+        has_new = os.path.isdir(LIB_DIR) and os.listdir(LIB_DIR)
+        if has_new or not os.path.isdir(LIB_DIR_LEGACY):
+            return
+        os.makedirs(LIB_DIR, exist_ok=True)
+        moved = 0
+        for fn in os.listdir(LIB_DIR_LEGACY):
+            src = os.path.join(LIB_DIR_LEGACY, fn)
+            dst = os.path.join(LIB_DIR, fn)
+            if os.path.exists(dst):
+                continue
+            shutil.move(src, dst)
+            moved += 1
+        if not os.listdir(LIB_DIR_LEGACY):
+            os.rmdir(LIB_DIR_LEGACY)
+        print(f"[drama3][素材库] 素材库换到 input 下：老目录搬过来 {moved} 项 -> {LIB_DIR}")
+    except Exception as exc:
+        print(f"[drama3][素材库] 老素材库搬迁失败（不影响使用）：{exc}")
+
+
 def _library_root() -> str:
     """素材库根目录，首次访问时自动建出来。"""
+    _migrate_library_once()
     os.makedirs(LIB_DIR, exist_ok=True)
     return LIB_DIR
+
+
+def _library_sweep_root() -> int:
+    """手动拷到素材库根目录的散图，自动归到「其他」分类（否则列表只扫分类子目录，看不到）。
+
+    只动图片文件，categories.json 和各个分类文件夹不碰。
+    """
+    moved = 0
+    try:
+        root = _library_root()
+        for fn in os.listdir(root):
+            p = os.path.join(root, fn)
+            if not os.path.isfile(p):
+                continue
+            if os.path.splitext(fn)[1].lower() not in _IMG_EXT:
+                continue
+            dst_dir = os.path.join(root, "其他")
+            os.makedirs(dst_dir, exist_ok=True)
+            dst = os.path.join(dst_dir, fn)
+            if os.path.exists(dst):
+                continue
+            shutil.move(p, dst)
+            moved += 1
+        if moved:
+            print(f"[drama3][素材库] 根目录散图归到「其他」：{moved} 张")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[drama3][素材库] 根目录散图整理失败：{exc}")
+    return moved
 
 
 def _library_categories() -> list:
@@ -1474,6 +1537,7 @@ async def _library_page(request):
 
 @routes.get("/drama3/api/library")
 async def _api_library_list(request):
+    swept = _library_sweep_root()
     cats = _library_categories()
     items = []
     for cat in cats:
@@ -1488,7 +1552,8 @@ async def _api_library_list(request):
             rel = f"{cat}/{fn}"
             items.append(_library_item(rel, cat, fn, st))
     items.sort(key=lambda x: (cats.index(x["cat"]), x["name"]))
-    return web.json_response({"ok": True, "categories": cats, "items": items})
+    return web.json_response({"ok": True, "categories": cats, "items": items,
+                              "root": LIB_DIR, "rootLabel": LIB_DIR_LABEL, "swept": swept})
 
 
 @routes.get("/drama3/api/library/media")
