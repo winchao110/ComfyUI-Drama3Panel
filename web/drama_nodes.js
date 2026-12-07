@@ -239,7 +239,8 @@ function paintMulti(node) {
 async function mriUpload(node, files) {
   if (!files || !files.length) return;
   const fd = new FormData();
-  // 只进节点自己的上传目录（_多图载入上传），**不写素材库分类**
+  // 只进节点自己的上传目录（input/_多图载入上传，等同 LoadImage 的 input）：
+  // 不写素材库分类、也不写 output（否则成品目录会被参考图堆满）
   for (const f of files) fd.append("file", f, f.name || "upload.png");
   // 进度提示放左上角计数上，别去改「素材库」按钮的文字（那个按钮是开素材库页的）
   const cnt = mriState(node).box?.count;

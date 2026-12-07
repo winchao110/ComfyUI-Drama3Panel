@@ -23,6 +23,7 @@ import os
 import re
 import time
 import shutil
+import hashlib
 import mimetypes
 
 from urllib.parse import quote
@@ -88,9 +89,15 @@ def _save_library_config(path: str):
 
 
 _load_library_config()
-# 多图载入节点「点 + 上传」的落点：只是给节点自己传下游用的临时图，
-# **不进素材库**（用户 2026-12-06 明确要求：节点加载的图不要污染分类）
-DRMI_DIR = os.path.join(DEFAULT_ROOT, "_多图载入上传")
+# 多图载入节点「点 + 上传」的落点。
+# ① 不进素材库分类（用户 2026-12-06 要求：节点加载的图别污染人物/场景/道具）；
+# ② 放 input 下、**不放 output**（用户 2026-12-07 要求）——output 只该留真正生成的结果，
+#    参考图混在里面几天就把目录堆满。input 是 ComfyUI 自带 LoadImage 读图的地方，
+#    本质一样：载入用，不当成品。
+DRMI_DIR = os.path.join(BASE, "input", "_多图载入上传")
+DRMI_DIR_LEGACY = os.path.join(DEFAULT_ROOT, "_多图载入上传")   # 老位置，用到时自动搬走
+_drmi_migrated = False
+_drmi_hash_cache: dict = {}
 DEFAULT_CATS = ("人物", "场景", "道具", "其他")
 # 资产类型 → 素材库分类：定死，从资产入库时不认前端传的分类，
 # 人物一定进「人物」、场景进「场景」、道具进「道具」，剩下的一律「其他」
@@ -730,26 +737,135 @@ def _library_item(rel: str, cat: str, name: str, st, with_prompt: bool = True) -
     return item
 
 
+def _file_sha1(path: str) -> str:
+    """文件内容的 sha1（按 大小+mtime 缓存，同一个文件不重复算）。"""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return ""
+    hit = _drmi_hash_cache.get(path)
+    if hit and hit[0] == st.st_size and hit[1] == st.st_mtime_ns:
+        return hit[2]
+    h = hashlib.sha1()
+    try:
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+    except OSError:
+        return ""
+    sha = h.hexdigest()
+    _drmi_hash_cache[path] = (st.st_size, st.st_mtime_ns, sha)
+    return sha
+
+
+def _drmi_find_same(blob: bytes) -> str:
+    """上传目录里已有内容完全一样的图 → 返回它的文件名，调用方直接复用、不再落盘。
+
+    同一张参考图反复往节点里加（或换台机器重新加一遍）不会再生成 -2 -3 的副本。
+    """
+    if not os.path.isdir(DRMI_DIR):
+        return ""
+    want = hashlib.sha1(blob).hexdigest()
+    size = len(blob)
+    try:
+        names = sorted(os.listdir(DRMI_DIR))
+    except OSError:
+        return ""
+    for fn in names:
+        if os.path.splitext(fn)[1].lower() not in _IMG_EXT:
+            continue
+        p = os.path.join(DRMI_DIR, fn)
+        try:
+            if os.path.getsize(p) != size:
+                continue
+        except OSError:
+            continue
+        if _file_sha1(p) == want:
+            return fn
+    return ""
+
+
+def _migrate_drmi_once():
+    """老版本把上传图存在 `output/_多图载入上传`，这里搬进 input 下，别让 output 一直涨。
+
+    同名不同图 → 加 -2 / -3；同图已在 → 直接删掉老的那份。搬空后删掉老目录。
+    老工作流里记的文件名不变，`_drmi_file` 到新位置一样能读到。
+    """
+    global _drmi_migrated
+    if _drmi_migrated:
+        return
+    _drmi_migrated = True
+    if not os.path.isdir(DRMI_DIR_LEGACY):
+        return
+    try:
+        names = [n for n in os.listdir(DRMI_DIR_LEGACY)
+                 if os.path.splitext(n)[1].lower() in _IMG_EXT
+                 and os.path.isfile(os.path.join(DRMI_DIR_LEGACY, n))]
+    except OSError:
+        return
+    if not names:
+        try:
+            os.rmdir(DRMI_DIR_LEGACY)
+        except OSError:
+            pass
+        return
+    os.makedirs(DRMI_DIR, exist_ok=True)
+    moved = 0
+    for fn in names:
+        src = os.path.join(DRMI_DIR_LEGACY, fn)
+        stem, ext = os.path.splitext(fn)
+        dst = ""
+        for i in range(1, 200):
+            cand = fn if i == 1 else f"{stem}-{i}{ext}"
+            path = _safe_child(DRMI_DIR, cand)
+            if not os.path.exists(path):
+                dst = path
+                break
+            if _same_bytes(src, path):      # 新位置已经有同一张图了
+                dst = ""
+                break
+        if not dst:
+            try:
+                os.remove(src)
+            except OSError:
+                pass
+            continue
+        try:
+            shutil.move(src, dst)
+            moved += 1
+        except OSError:
+            continue
+    try:
+        if not os.listdir(DRMI_DIR_LEGACY):
+            os.rmdir(DRMI_DIR_LEGACY)
+    except OSError:
+        pass
+    if moved:
+        print(f"[drama3][多图载入] 参考图从 output 搬到 input，{moved} 张 -> {DRMI_DIR}")
+
+
 def _drmi_file(rel: str) -> str:
     """多图载入节点的图片路径 → 绝对路径。
 
-    按顺序找三处，返回第一个存在的：
-      1. `_多图载入上传/`  —— 节点上「+」本地上传的
-      2. `_短剧素材库/`    —— 素材库页挑过来的（`人物/xxx.png`）
-      3. `output/` 根       —— 技能建图时直接写项目资产图（`<剧名>/资产图/xxx.png`）
-    前两处是相对各自目录的相对路径，第三处是相对 output 的路径，都做越界检查。
+    按顺序找，返回第一个存在的：
+      1. `input/_多图载入上传/` —— 节点上「+」本地上传的（等同 LoadImage 的 input）
+      2. `_短剧素材库/`         —— 素材库页挑过来的（`人物/xxx.png`）
+      3. `output/` 根            —— 技能建图时直接写项目资产图（`<剧名>/资产图/xxx.png`）
+      4. `output/_多图载入上传/` —— 老位置，搬迁失败时兜底
+    前三处是相对各自目录的相对路径，都做越界检查。
     """
     rel = (rel or "").replace("\\", "/").lstrip("/")
     if not rel:
         raise FileNotFoundError("没给图片路径")
-    for base in (DRMI_DIR, LIB_DIR, DEFAULT_ROOT):
+    _migrate_drmi_once()
+    for base in (DRMI_DIR, LIB_DIR, DEFAULT_ROOT, DRMI_DIR_LEGACY):
         try:
             p = _safe_child(base, rel)
         except Exception:  # noqa: BLE001
             continue
         if os.path.isfile(p):
             return p
-    raise FileNotFoundError(f"图不在（上传目录 / 素材库 / output 项目里都没有）：{rel}")
+    raise FileNotFoundError(f"图不在（input 上传目录 / 素材库 / output 项目里都没有）：{rel}")
 
 
 def _same_bytes(a: str, b: str) -> bool:
@@ -1694,10 +1810,12 @@ async def _api_library_media(request):
 
 @routes.post("/drama3/api/multi/upload")
 async def _api_multi_upload(request):
-    """多图载入节点本地上传：只存 `_多图载入上传/`，**不进素材库分类**。
+    """多图载入节点本地上传：只存 `input/_多图载入上传/`，**不进素材库、不进 output**。
 
-    节点只是把图按顺序喂给下游，上传的图属于这个节点的输入，
-    混进素材库会把「人物/场景/道具」污染成一堆临时图。
+    节点只是把图按顺序喂给下游，上传的图属于这个节点的输入：
+      · 混进素材库会把「人物/场景/道具」污染成一堆临时图；
+      · 放进 output 会把成品目录堆满（用户 2026-12-07 反馈），所以跟 LoadImage 一样放 input。
+    内容完全相同的图直接复用已有文件，反复上传同一张不会越攒越多。
     """
     reader = await request.multipart()
     files = []
@@ -1706,32 +1824,41 @@ async def _api_multi_upload(request):
             files.append((part.filename or "upload.png", await part.read()))
     if not files:
         return web.json_response({"ok": False, "error": "没收到文件"}, status=400)
+    _migrate_drmi_once()
     os.makedirs(DRMI_DIR, exist_ok=True)
 
     out = []
+    reused = 0
     for filename, blob in files:
-        stem, ext = os.path.splitext(os.path.basename(filename))
-        ext = (ext or ".png").lower()
-        if ext not in _IMG_EXT:
-            ext = ".png"
-        stem = _clean_token(stem) or f"image{int(time.time() * 1000) % 1000000}"
-        # 同名不覆盖：加 -2 / -3，保持节点里每次上传都是独立的图
-        for i in range(1, 200):
-            name = f"{stem}{ext}" if i == 1 else f"{stem}-{i}{ext}"
-            dest = _safe_child(DRMI_DIR, name)
-            if not os.path.exists(dest):
-                break
-        tmp = dest + ".uploading"
-        with open(tmp, "wb") as fh:
-            fh.write(blob)
-        os.replace(tmp, dest)
-        st = os.stat(dest)
+        # ① 先看库里有没有一模一样的：有就复用，不再落盘
+        name = _drmi_find_same(blob)
+        is_reuse = bool(name)
+        if is_reuse:
+            reused += 1
+        else:
+            stem, ext = os.path.splitext(os.path.basename(filename))
+            ext = (ext or ".png").lower()
+            if ext not in _IMG_EXT:
+                ext = ".png"
+            stem = _clean_token(stem) or f"image{int(time.time() * 1000) % 1000000}"
+            # 同名不同图才加 -2 / -3
+            for i in range(1, 200):
+                name = f"{stem}{ext}" if i == 1 else f"{stem}-{i}{ext}"
+                dest = _safe_child(DRMI_DIR, name)
+                if not os.path.exists(dest):
+                    break
+            tmp = dest + ".uploading"
+            with open(tmp, "wb") as fh:
+                fh.write(blob)
+            os.replace(tmp, dest)
+            _drmi_hash_cache.pop(dest, None)
+        st = os.stat(os.path.join(DRMI_DIR, name))
         out.append({
-            "rel": name, "name": name, "dir": "多图载入上传",
+            "rel": name, "name": name, "dir": "多图载入上传", "reused": is_reuse,
             "url": f"/drama3/api/multi/media?path={quote(name)}",
             "size": st.st_size, "mtime": int(st.st_mtime * 1000),
         })
-    print(f"[drama3][多图载入] 上传 {len(out)} 张 -> {DRMI_DIR}（不进素材库）")
+    print(f"[drama3][多图载入] 上传 {len(out)} 张（复用 {reused}）-> {DRMI_DIR}")
     return web.json_response({"ok": True, "items": out})
 
 
@@ -2349,8 +2476,8 @@ class DramaMultiImageLoader:
     """多图载入：最多 9 张参考图，输出 9 个 IMAGE 口（顺序 = 界面上的排列顺序）。
 
     图片路径由前端写进 images widget（JSON 数组）：
-      · 节点上「+」本地上传的 → `output/_多图载入上传/<文件名>`（不进素材库）
-      · 素材库页挑过来的     → `人物/xxx.png` 这类素材库相对路径
+      · 节点上「+」本地上传的 → `input/_多图载入上传/<文件名>`（不进素材库、不进 output）
+      · 素材库页挑过来的     → `人物/xxx.png` 这类素材库相对路径（不复制，直接用）
       · 技能建的短剧画布     → `<剧名>/资产图/xxx.png`（相对 output，直接读项目资产图）
     缩放 0 = 不缩放、1 ≈ 100 万像素；对齐 32 = 宽高向下压到 32 的倍数。
     """
