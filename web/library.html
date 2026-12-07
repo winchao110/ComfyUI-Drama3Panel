@@ -333,28 +333,43 @@ if (TARGET) {
 }
 
 /* 按住顶栏空白处拖动整个素材库浮窗：真正移动窗口的是父页面，这里只递按下坐标 */
+/* 顶栏拖动：整段手势由 iframe 自己接，每帧把顶层页面坐标发给父页（同 panel.html）。 */
 let topDragStop = null;
 (function initTopDrag() {
   const top = $("#top");
   if (!top || !EMBEDDED) return;
+  const host = window.parent;
+  const toPage = (ev) => {
+    const fr = window.frameElement;
+    const r = fr ? fr.getBoundingClientRect() : { left: 0, top: 0 };
+    return { x: r.left + ev.clientX, y: r.top + ev.clientY };
+  };
   top.addEventListener("mousedown", (ev) => {
     if (ev.button !== 0) return;
     if (ev.target.closest("button, select, input, textarea, a")) return;
     ev.preventDefault();
     if (topDragStop) { topDragStop(false); }
-    window.parent.postMessage({
-      type: "drama3-win-drag", win: "library", x: ev.clientX, y: ev.clientY,
-    }, "*");
+    const p0 = toPage(ev);
+    host.postMessage({ type: "drama3-win-drag", win: "library", x: p0.x, y: p0.y }, "*");
+
+    const onMove = (e) => {
+      if ((e.buttons & 1) === 0) { stop(true); return; }
+      const p = toPage(e);
+      host.postMessage({ type: "drama3-win-drag-move", win: "library", x: p.x, y: p.y }, "*");
+    };
     // 只按下不拖动 = 点击，窗口不动：松手就通知外面收尾
     const stop = (notify = true) => {
+      document.removeEventListener("mousemove", onMove, true);
       document.removeEventListener("mouseup", stop, true);
-      window.removeEventListener("blur", stop);
+      window.removeEventListener("blur", stopBlur);
       if (topDragStop === stop) topDragStop = null;
-      if (notify) window.parent.postMessage({ type: "drama3-win-drag-end", win: "library" }, "*");
+      if (notify) host.postMessage({ type: "drama3-win-drag-end", win: "library" }, "*");
     };
+    const stopBlur = () => stop(true);
     topDragStop = stop;
+    document.addEventListener("mousemove", onMove, true);
     document.addEventListener("mouseup", stop, true);
-    window.addEventListener("blur", stop);
+    window.addEventListener("blur", stopBlur);
   });
 })();
 

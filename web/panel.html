@@ -1664,32 +1664,49 @@ async function tick() {
 
 // 按住顶栏空白处拖动整个浮窗：拖动由父页面（ComfyUI 里那层壳）执行，
 // 这里只把按下时的坐标递出去；按钮/下拉/输入框不参与拖动。
-/* 顶栏拖动：只发「按下」和「松开」两个消息，中间移动由父页面接管。
- * 每轮按下都注册一次性收尾，下一轮按下前先把上一轮没结清的监听清掉。 */
+/* 顶栏拖动：整段手势由 iframe 自己接（真实鼠标按下后事件归属按下文档，
+ * 父页关掉 iframe 的 pointer-events 也抢不到 mousemove），
+ * 每帧把「iframe 内坐标 + iframe 在父页的位置」= 顶层页面绝对坐标发过去，父页只算位移。
+ * 按下后不足 3px 当点击，窗口不动；松手立即发结束。 */
 let topDragStop = null;
 function initTopDrag() {
   const top = document.getElementById("top");
   if (!top || window.parent === window) return;
   const host = window.parent;
+
+  // iframe 内坐标 → 顶层页面坐标
+  const toPage = (ev) => {
+    const fr = window.frameElement;
+    const r = fr ? fr.getBoundingClientRect() : { left: 0, top: 0 };
+    return { x: r.left + ev.clientX, y: r.top + ev.clientY };
+  };
+
   top.addEventListener("mousedown", (ev) => {
     if (ev.button !== 0) return;
     if (ev.target.closest("button, select, input, textarea, a")) return;
     ev.preventDefault();          // 别顺手选中顶栏文字
     if (topDragStop) { topDragStop(false); }      // 上一轮残留，先清监听（不再发消息）
-    host.postMessage({
-      type: "drama3-win-drag", win: "panel", x: ev.clientX, y: ev.clientY,
-    }, "*");
-    // 只按下不拖动 = 一次点击，窗口不该动：
-    // 松手（或失焦）立刻通知外面收尾，别把拖动状态留在那儿
+
+    const p0 = toPage(ev);
+    host.postMessage({ type: "drama3-win-drag", win: "panel", x: p0.x, y: p0.y }, "*");
+
+    const onMove = (e) => {
+      if ((e.buttons & 1) === 0) { stop(true); return; }   // 左键已经松了
+      const p = toPage(e);
+      host.postMessage({ type: "drama3-win-drag-move", win: "panel", x: p.x, y: p.y }, "*");
+    };
     const stop = (notify = true) => {
+      document.removeEventListener("mousemove", onMove, true);
       document.removeEventListener("mouseup", stop, true);
-      window.removeEventListener("blur", stop);
+      window.removeEventListener("blur", stopBlur);
       if (topDragStop === stop) topDragStop = null;
       if (notify) host.postMessage({ type: "drama3-win-drag-end", win: "panel" }, "*");
     };
+    const stopBlur = () => stop(true);
     topDragStop = stop;
+    document.addEventListener("mousemove", onMove, true);
     document.addEventListener("mouseup", stop, true);
-    window.addEventListener("blur", stop);
+    window.addEventListener("blur", stopBlur);
   });
 }
 

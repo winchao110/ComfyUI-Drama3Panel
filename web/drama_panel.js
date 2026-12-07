@@ -172,53 +172,46 @@ function startResize(dir, ev, win) {
 
 /** 按住窗口「头部」拖动位置：位移直接加到 left/top，尺寸不变。
  *
- * 拖拽的起点在 iframe 里面（顶栏属于 iframe 内部页面），
- * 所以是 iframe 发消息把 clientX/clientY 递出来，这里接手后续的 mousemove。
- * **注意坐标基准**：iframe 里的 clientX 是相对 iframe 自己的视口，
- * 必须加上 iframe 在顶层页面的偏移才能和父页 mousemove 的 clientX 对齐，
- * 否则窗口会一跳跳出去正好差 iframe 的 left/top（表现为「坐标不对」）。
- * 另外先把 iframe 的 pointer-events 关掉，否则鼠标一动就被 iframe 吃掉。
+ * **千万别再想着「关掉 iframe 的 pointer-events，让父页接 mousemove」**（2026-12-07 实测踩坑）：
+ * 真实鼠标按下后，浏览器会把整段手势的 mousemove/mouseup 继续派给「按下时的那个文档」，
+ * 也就是 iframe 内部文档；父页把 iframe 的 pointer-events 关了也收不到任何 mousemove，
+ * 表现就是「按住拖，窗口一动不动」。用合成事件手动往父页 document 派发是测不出这个问题的。
  *
- * 只认「按住不放 + 真的移动」（2026-12-07 用户要求）：
+ * 所以改成：**iframe 自己接整段手势**，每次移动把坐标换成顶层页面坐标发过来，
+ * 这边只算位移（anchor 是 mousedown 时的顶层坐标）。iframe 内坐标 + iframe 自身偏移
+ * = 指针在顶层页面里的绝对位置，窗口移动时两者同步变化，不会自反馈。
+ * 父页自己的 document 监听留作兜底：指针被拖到 iframe 外面时事件会回到父页这边。
+ *
+ * 只认「按住不放 + 真的移动」：
  *   · 按下后位移不足 DRAG_THRESHOLD 一律当点击，窗口一动不动；
- *   · 每个 mousemove 都查 e.buttons，左键已经松开就当场收尾——
- *     否则快速点一下（mousedown 的 postMessage 是异步的，松手可能先到）
- *     会让拖动状态滞留，之后空手移动鼠标窗口也跟着跑。
+ *   · 每次移动都查 buttons，左键已经松开就当场收尾；
+ *   · 两个来源（iframe 转发 / 父页兜底）都用绝对坐标算，重复应用不会叠加错位。
  */
 const DRAG_THRESHOLD = 3;   // 按下后挪够这么多像素才算「拖」
 
 // 同一时刻只允许一个窗口在拖；上一次没收尾的话先强制结束
 let activeDrag = null;
 
-function startDrag(win, localX, localY) {
+function startDrag(win, pageX, pageY) {
   const W = win || PANEL_WIN;
   const g0 = W.get();
-  const frameEl = W.frame();
-  if (!g0 || !frameEl || !Number.isFinite(localX) || !Number.isFinite(localY)) return;
+  if (!g0 || !Number.isFinite(pageX) || !Number.isFinite(pageY)) return;
 
   if (activeDrag) activeDrag.end();   // 残留的旧拖动先清掉
 
-  // 换成顶层页面坐标：iframe 内容视口的左上角 + iframe 内坐标
-  const fr = frameEl.getBoundingClientRect();
-  const startX = fr.left + localX;
-  const startY = fr.top + localY;
-
-  frameEl.style.pointerEvents = "none";
   const prevSelect = document.body.style.userSelect;
   document.body.style.userSelect = "none";
   document.body.style.cursor = "move";
 
-  const start = { x: startX, y: startY, left: g0.left, top: g0.top, w: g0.w, h: g0.h };
+  const start = { x: pageX, y: pageY, left: g0.left, top: g0.top, w: g0.w, h: g0.h };
   let moved = false;        // 真的移动过没有（没动过就不算拖，别写回几何）
   let finished = false;
 
-  const onMove = (e) => {
-    if (finished) return;
-    // 左键已经松了 → 立刻收尾，绝不让窗口跟着空鼠标跑
-    if ((e.buttons & 1) === 0) { end(); return; }
-
-    const dx = e.clientX - start.x;
-    const dy = e.clientY - start.y;
+  // 用顶层绝对坐标定位：同一坐标重复来多少次结果都一样
+  const applyPage = (x, y) => {
+    if (finished || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    const dx = x - start.x;
+    const dy = y - start.y;
     if (!moved) {
       // 按下后的小抖动 / 单纯点一下：不动
       if (Math.abs(dx) < DRAG_THRESHOLD && Math.abs(dy) < DRAG_THRESHOLD) return;
@@ -231,13 +224,19 @@ function startDrag(win, localX, localY) {
     W.apply();
   };
 
+  // 兜底：指针跑到 iframe 外面（窗口被拖小/拖出框）时事件回到父页
+  const onParentMove = (e) => {
+    if (finished) return;
+    if ((e.buttons & 1) === 0) { end(); return; }   // 左键松了 → 立刻收尾
+    applyPage(e.clientX, e.clientY);
+  };
+
   const end = () => {
     if (finished) return;
     finished = true;
-    document.removeEventListener("mousemove", onMove);
+    document.removeEventListener("mousemove", onParentMove);
     document.removeEventListener("mouseup", end);
     window.removeEventListener("blur", end);
-    frameEl.style.pointerEvents = "";
     document.body.style.userSelect = prevSelect;
     document.body.style.cursor = "";
     if (activeDrag === session) activeDrag = null;
@@ -245,15 +244,15 @@ function startDrag(win, localX, localY) {
     if (window.__D3_DEBUG) console.log(`[drama3] 拖动结束 moved=${moved}`);
   };
 
-  const session = { end };
+  const session = { end, move: applyPage };
   activeDrag = session;
 
-  document.addEventListener("mousemove", onMove);
+  document.addEventListener("mousemove", onParentMove);
   document.addEventListener("mouseup", end);
   window.addEventListener("blur", end);   // 切窗口/失焦也别卡在拖动状态
   if (window.__D3_DEBUG) {
-    console.log(`[drama3] 开始拖动 锚点=${Math.round(startX)},${Math.round(startY)} ` +
-                `left=${start.left} top=${start.top} (iframe 偏移 ${Math.round(fr.left)},${Math.round(fr.top)})`);
+    console.log(`[drama3] 开始拖动 锚点=${Math.round(pageX)},${Math.round(pageY)} ` +
+                `left=${start.left} top=${start.top}`);
   }
 }
 
@@ -403,6 +402,8 @@ window.addEventListener("message", (ev) => {
   }
   // iframe 里鼠标已经松开 → 立即收尾（快速点一下时松手可能比这条拖动消息先到）
   if (data.type === "drama3-win-drag-end" && activeDrag) activeDrag.end();
+  // iframe 转发来的移动（已是顶层页面坐标）
+  if (data.type === "drama3-win-drag-move" && activeDrag) activeDrag.move(Number(data.x), Number(data.y));
 });
 
 /* ───────────── 素材库：也内嵌在 ComfyUI 里（不再弹浏览器窗口） ─────────────
