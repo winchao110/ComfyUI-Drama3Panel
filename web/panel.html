@@ -79,6 +79,9 @@
   .btn.ghost:hover{background:var(--hover3);color:var(--tx)}
   #saveTip{font-size:11.5px;color:var(--ok);min-width:70px;text-align:right}
   #closeBtn{width:30px;padding:0;font-size:15px;line-height:1;color:var(--tx2)}
+  /* 最大化 / 还原：图标用内联 SVG，跟着主题色走 */
+  #maxBtn{width:30px;padding:0;display:inline-flex;align-items:center;justify-content:center;color:var(--tx2)}
+  #maxBtn svg{width:14px;height:14px;display:block}
   /* 浮窗能拖宽窄了：窗口变小时先收路径、再收保存提示，保证「刷新/✕」不折行 */
   @media (max-width:1050px){ #pathTip{max-width:170px} }
   @media (max-width:900px){ #pathTip{display:none} #projSel{min-width:140px} #postSel{min-width:118px;margin-left:4px} }
@@ -541,6 +544,7 @@
     <div class="sp"></div>
     <span id="saveTip"></span>
     <button class="btn ghost" id="refreshBtn" title="重新读取项目">刷新</button>
+    <button class="btn" id="maxBtn" title="最大化（铺满窗口）"></button>
     <button class="btn" id="closeBtn" title="关闭面板（Esc）">✕</button>
   </div>
 
@@ -1560,6 +1564,28 @@ $("#projSel").onchange = e => { if (e.target.value) { STATE.post = ""; loadProje
 $("#postSel").onchange = e => { if (e.target.value) loadProject(STATE.current?.name, false, e.target.value); };
 $("#refreshBtn").onclick = () => loadProjects(true);
 $("#closeBtn").onclick = () => { try { parent.postMessage({ type: "drama3-close" }, "*"); } catch (e) {} };
+
+/* 最大化 / 还原：几何由父页（ComfyUI 里的浮窗）改，这里只发请求、等回执换图标。
+   单独用浏览器打开 /drama3/ui 时没有父窗口，按钮藏掉。 */
+const MAX_ICO_ON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="2.6" y="2.6" width="10.8" height="10.8" rx="1.6"/></svg>';
+const MAX_ICO_OFF = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="2.2" y="5.6" width="8.2" height="8.2" rx="1.4"/><path d="M5.4 5.6V3.4A1.2 1.2 0 0 1 6.6 2.2h6.2A1.2 1.2 0 0 1 14 3.4v6.2a1.2 1.2 0 0 1-1.2 1.2h-2.2"/></svg>';
+let isMaxed = false;
+function paintMaxBtn() {
+  const b = $("#maxBtn");
+  if (!b) return;
+  b.innerHTML = isMaxed ? MAX_ICO_OFF : MAX_ICO_ON;
+  b.title = isMaxed ? "还原窗口" : "最大化（铺满窗口）";
+}
+$("#maxBtn").onclick = () => {
+  try { parent.postMessage({ type: "drama3-win-max" }, "*"); } catch (e) {}
+};
+window.addEventListener("message", (e) => {
+  if (!e.data || e.data.type !== "drama3-win-maxed") return;
+  isMaxed = !!e.data.maxed;
+  paintMaxBtn();
+});
+if (window.parent === window) $("#maxBtn").style.display = "none";
+else paintMaxBtn();
 
 // 主题：🌙 切深色 / ☀️ 切回浅色，选择记在 localStorage，下次打开还是那个
 const THEME_KEY = "drama3.theme";

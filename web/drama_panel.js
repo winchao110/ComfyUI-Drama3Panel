@@ -30,6 +30,8 @@ let frame = null;
 let wrapEl = null;
 let btnEl = null;
 let geom = null;         // {w,h,left,top}
+let maxed = false;       // 面板是否处于「铺满」状态
+let geomBeforeMax = null;// 铺满之前的窗口几何，还原时用
 // 面板刚打开/还在加载时 postMessage 可能丢，先记下来等 iframe onload 补发
 let pendingProject = "";
 
@@ -103,6 +105,61 @@ function saveGeom() {
   try { localStorage.setItem(STORE_SIZE, JSON.stringify(geom)); } catch (e) {}
 }
 
+/* ───────────── 最大化：铺满父窗口，再点还原回去 ─────────────
+ * 浮窗默认只占视口 ~94%，看剧本/素材时嫌小；顶栏「✕」左边那个方块按钮切这里。
+ * 铺满时不留边距、去掉圆角和阴影（贴着窗口边才不别扭），八向热区和抓手一并藏掉，
+ * 免得在满屏状态下误拖。还原尺寸取最大化之前那份 geom，不写 localStorage —— 
+ * 下次打开还是用户自己调好的窗口大小。 */
+
+function fullGeom() {
+  return { w: window.innerWidth, h: window.innerHeight, left: 0, top: 0 };
+}
+
+function maxedOf(which) {
+  return which === "panel" ? maxed : libMaxed;
+}
+
+/** 面板 / 素材库共用：on=true 铺满，false 回到最大化之前的尺寸。 */
+function setMaxed(which, on) {
+  const isPanel = which === "panel";
+  const wrap = isPanel ? wrapEl : libWrapEl;
+  if (!wrap) return false;
+  if (!!on === maxedOf(which)) return maxedOf(which);
+
+  if (on) {
+    if (isPanel) {
+      geomBeforeMax = { ...(geom || defaultGeom()) };
+      maxed = true;
+      geom = fullGeom();
+      applyGeom();
+    } else {
+      libGeomBeforeMax = { ...(libGeom || defaultLibGeom()) };
+      libMaxed = true;
+      libGeom = fullGeom();
+      applyLibGeom();
+    }
+    wrap.classList.add("drama3-max");
+  } else {
+    wrap.classList.remove("drama3-max");
+    if (isPanel) {
+      maxed = false;
+      geom = clampGeom(geomBeforeMax || defaultGeom(), MIN_W, MIN_H, true);
+      geomBeforeMax = null;
+      applyGeom();
+    } else {
+      libMaxed = false;
+      libGeom = clampGeom(libGeomBeforeMax || defaultLibGeom(), LIB_MIN_W, LIB_MIN_H, true);
+      libGeomBeforeMax = null;
+      applyLibGeom();
+    }
+  }
+  if (window.__D3_DEBUG) console.log(`[drama3] ${which} 最大化=${on}`);
+  // 回执给窗口自己换图标（重开面板时 iframe 没重载，靠这条把图标拉回「最大化」）
+  const target = isPanel ? frame : libFrame;
+  try { target.contentWindow.postMessage({ type: "drama3-win-maxed", maxed: maxedOf(which) }, "*"); } catch (e) {}
+  return !!on;
+}
+
 /* ───────────── 八向拖拽改大小（面板 / 素材库两个浮窗共用） ───────────── */
 
 const DIRS = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
@@ -122,6 +179,7 @@ function startResize(dir, ev, win) {
   const W = win || PANEL_WIN;
   const start0 = W.get();
   if (ev.button !== 0 || !start0) return;
+  if (W === LIB_WIN ? libMaxed : maxed) return;   // 铺满状态下不给改大小，点还原再说
   ev.preventDefault();
   ev.stopPropagation();
 
@@ -196,6 +254,7 @@ function startDrag(win, pageX, pageY) {
   const W = win || PANEL_WIN;
   const g0 = W.get();
   if (!g0 || !Number.isFinite(pageX) || !Number.isFinite(pageY)) return;
+  if (W === LIB_WIN ? libMaxed : maxed) return;   // 铺满状态下不给拖，点还原再说
 
   if (activeDrag) activeDrag.end();   // 残留的旧拖动先清掉
 
@@ -292,7 +351,11 @@ function injectStyle() {
   pointer-events:none;border-bottom-right-radius:11px;border:1px solid rgba(255,255,255,.16);
   background:rgba(110,126,150,.55) url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='18' height='18'><g stroke='%23ffffff' stroke-opacity='.92' stroke-width='1.3' stroke-linecap='round' fill='none'><path d='M6 15L15 6M11 15L15 11'/></g></svg>") no-repeat center/contain;
   opacity:.62;transition:opacity .15s}
-.drama3-win:hover .grip{opacity:1}`;
+.drama3-win:hover .grip{opacity:1}
+/* 铺满：贴边不留圆角/边框/阴影，拖拽热区和右下抓手一并藏掉（还原后自动回来） */
+.drama3-win.drama3-max{border-radius:0;border-color:transparent;box-shadow:none}
+.drama3-win.drama3-max iframe{border-radius:0}
+.drama3-win.drama3-max .dz,.drama3-win.drama3-max .grip{display:none}`;
   document.head.appendChild(st);
 }
 
@@ -366,6 +429,7 @@ function openPanel(project) {
     } catch (e) { /* 跨域不会发生，忽略 */ }
   }
   overlay.style.display = "block";
+  if (maxed) setMaxed("panel", false);   // 关掉时是铺满的，再打开回到用户自己的窗口尺寸
   geom = loadGeom();   // 每次打开按视口重新夹一遍（浏览器窗口可能变了）
   applyGeom();
   if (btnEl) btnEl.classList.add("drama3-on");
@@ -393,6 +457,14 @@ window.addEventListener("message", (ev) => {
   // 素材库 iframe 的关闭请求 / 替换完成回执
   if (data.type === "drama3-close-library") closeLibrary();
   if (data.type === "drama3_asset_replaced") postToFrame(data);
+  // iframe 顶栏的「最大化 / 还原」：几何在父页改，改完由 setMaxed 回执换图标
+  if (data.type === "drama3-win-max") {
+    const srcLib = !!(libFrame && ev.source === libFrame.contentWindow);
+    const srcPanel = !!(frame && ev.source === frame.contentWindow);
+    if (!srcLib && !srcPanel) return;
+    const which = srcLib ? "lib" : "panel";
+    setMaxed(which, !maxedOf(which));
+  }
   // 按住顶栏拖动窗口：按消息来源判断是哪个 iframe，别让素材库拖错面板
   if (data.type === "drama3-win-drag") {
     const fromLib = libFrame && ev.source === libFrame.contentWindow;
@@ -416,6 +488,8 @@ let libOverlay = null;
 let libFrame = null;
 let libWrapEl = null;
 let libGeom = null;              // {w,h,left,top}
+let libMaxed = false;
+let libGeomBeforeMax = null;
 
 const STORE_LIB_SIZE = "drama3.libWinSize";   // 跟面板窗口分开记，各存各的
 const LIB_MIN_W = 760;
@@ -507,6 +581,7 @@ function openLibrary(url) {
     // 同一个地址再打开：重新 load 一遍，确保看到最新素材
     libFrame.contentWindow.location.reload();
   }
+  if (libMaxed) setMaxed("lib", false);   // 同上：重新打开回到普通窗口
   libGeom = loadLibGeom();     // 每次打开按视口重新夹一遍（浏览器窗口可能变了）
   applyLibGeom();
   libOverlay.style.display = "block";
@@ -611,11 +686,11 @@ app.registerExtension({
       }
     });
 
-    // 浏览器窗口变小了，把两个浮窗拉回视口内
+    // 浏览器窗口变小了，把两个浮窗拉回视口内；铺满中的跟着重新铺满
     window.addEventListener("resize", () => {
-      if (panelIsOpen() && geom) { geom = clampGeom(geom); applyGeom(); }
+      if (panelIsOpen() && geom) { geom = maxed ? fullGeom() : clampGeom(geom); applyGeom(); }
       if (libGeom && libOverlay && libOverlay.style.display !== "none") {
-        libGeom = clampGeom(libGeom, LIB_MIN_W, LIB_MIN_H);
+        libGeom = libMaxed ? fullGeom() : clampGeom(libGeom, LIB_MIN_W, LIB_MIN_H);
         applyLibGeom();
       }
     });
