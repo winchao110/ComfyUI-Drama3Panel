@@ -250,6 +250,59 @@
   .pbar .mod.dirty{background:var(--acc);border-color:var(--acc);color:#fff}
   .pbar .mod.dirty:hover{background:#2f60e0}
 
+  /* 人物卡：提示词下面的「固定音色」（整部剧共用一条，写 H3 视频提示词时整段照抄） */
+  .voicebox{border-top:1px dashed var(--line2)}
+  .vlab{display:flex;align-items:center;gap:6px;padding:7px 11px 1px;font-size:11.5px;color:var(--tx2);
+    min-width:0;overflow:hidden}
+  .vlab b{font-weight:600;color:var(--tagchar-c);flex:0 0 auto}
+  .vlab i{margin-left:auto;font-style:normal;font-size:10px;color:var(--tx3);
+    min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  .vtx{width:100%;min-height:30px;max-height:200px;border:1px solid transparent;border-radius:0;
+    background:transparent;color:var(--bodytx);font:11.5px/1.65 "Microsoft YaHei",sans-serif;
+    padding:2px 11px 6px;resize:none;outline:none;display:block;overflow:auto}
+  .vtx:hover{background:var(--panel2)}
+  .vtx:focus{background:var(--panel);border-color:var(--acc-line);color:var(--tx);
+    box-shadow:inset 0 0 0 1px var(--acc-line)}
+  .vtx[placeholder]{color:var(--tx3)}
+  .pbar.vbar{margin-top:0}
+
+  /* 人物卡：固定音色下面那行「声音」（上传 / 试听 / 删掉） */
+  .vaudio{display:flex;align-items:center;gap:6px;padding:0 11px 7px;min-width:0}
+  .vaudio button{height:24px;border:1px solid var(--line2);background:var(--panel);color:var(--tx2);
+    border-radius:6px;font-size:11px;cursor:pointer;font-family:inherit;transition:.12s;
+    padding:0 9px;white-space:nowrap;flex:0 0 auto}
+  .vaudio button:hover{background:var(--acc-soft);color:var(--acc);border-color:var(--acc-line)}
+  .vaudio .vplay{width:24px;padding:0;font-size:10px;line-height:1}
+  .vaudio .vplay.on{background:var(--acc);border-color:var(--acc);color:#fff}
+  .vaudio .vname{flex:1;min-width:0;font-size:11px;font-weight:400;color:var(--tx2);
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .vaudio .vdel{width:24px;padding:0;color:var(--tx3);line-height:1}
+  .vaudio .vdel:hover{background:var(--bad-soft);color:var(--bad);border-color:var(--bad)}
+  .vaudio .vhint{flex:1;min-width:0;font-style:normal;font-size:10px;color:var(--tx3);
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+  /* 人物卡：声音的波形区（可拖起止点，参考太阳多音频载入的 trims） */
+  .vwave{margin:0 11px 5px;border:1px solid var(--line2);border-radius:6px;overflow:hidden;
+    background:var(--sunk);position:relative}
+  .vwave canvas{display:block;width:100%;height:54px;cursor:ew-resize;touch-action:none}
+  .vwave .wload{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+    font-size:10.5px;color:var(--tx3);pointer-events:none}
+  .vwbar{display:flex;align-items:center;gap:5px;padding:0 11px 8px;min-width:0;flex-wrap:wrap;row-gap:4px}
+  .vwbar span{font-size:10.5px;color:var(--tx3);white-space:nowrap}
+  .vwbar input{width:44px;height:22px;padding:0 4px;border:1px solid var(--line2);border-radius:5px;
+    background:var(--panel);color:var(--tx);font:11px/1 "Microsoft YaHei",sans-serif;outline:none;
+    text-align:center;-moz-appearance:textfield;appearance:textfield}
+  .vwbar input::-webkit-outer-spin-button,
+  .vwbar input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+  .vwbar input:focus{border-color:var(--acc-line);box-shadow:inset 0 0 0 1px var(--acc-line)}
+  .vwbar input.bad{border-color:var(--bad);color:var(--bad)}
+  .vwbar .vwreset{height:22px;padding:0 7px;border:1px solid var(--line2);border-radius:5px;
+    background:var(--panel);color:var(--tx2);font:10.5px/1 "Microsoft YaHei",sans-serif;
+    cursor:pointer;white-space:nowrap;flex:0 0 auto}
+  .vwbar .vwreset:hover{background:var(--acc-soft);color:var(--acc);border-color:var(--acc-line)}
+  .vwbar .vwdur{margin-left:auto;font-size:10px;color:var(--tx3);white-space:nowrap;font-style:normal;
+    flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;text-align:right}
+
   /* ---------------- 视频页：左侧折叠列表 + 右侧大播放器 ---------------- */
   .vwrap{display:flex;gap:16px;align-items:flex-start}
   .vside{width:236px;flex:0 0 auto;background:var(--panel);border:1px solid var(--line);border-radius:9px;
@@ -688,6 +741,8 @@
   <input type="file" id="lbFile" accept="image/*" style="display:none">
 </div>
 
+<input type="file" id="voiceFile" accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg,.aac,.opus" style="display:none">
+
 <div id="libDlg">
   <div class="box">
     <div class="hd"><span>加入素材库</span><button class="x" id="libDlgX" title="关闭">×</button></div>
@@ -725,10 +780,32 @@ const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 const DEBUG = true;
 let STATE = { projects: [], current: null, page: "script", filter: "all",
               lbAsset: null, editing: false, post: "",
-              videoSel: null, foldEps: new Set(), videoSave: null, resumeAt: null };
+              videoSel: null, foldEps: new Set(), videoSave: null, resumeAt: null,
+              lastInput: 0, dialogOpen: false, stale: false };
 let pollTimer = null, lastMtime = 0, saveTimer = null;
 let settingsDirty = false;   // 设置页有没有未保存改动（手动保存用）
 const promptTimers = {};
+
+/* 视图刷新策略（2026-12-12 用户两次反馈「生成中点上传声音没反应」，最终拍板）：
+ * **页面不再自动重绘**。轮询发现磁盘有变化时只把顶栏「刷新」点亮，用户自己点才重建，
+ * 这样任何按钮都不会在按下与松手之间被换掉，生成中也照样能上传音频 / 改提示词。
+ * 下面这套「互动保护」只留给还带 silent 的调用方（技能 postMessage 触发的刷新等），
+ * 保证它们也不会在人正操作时把 DOM 抽走。 */
+const UI_HOLD_MS = 1500;
+function uiBusy() {
+  return STATE.dialogOpen || (Date.now() - STATE.lastInput < UI_HOLD_MS);
+}
+function uiTouch() {
+  STATE.lastInput = Date.now();
+  // 用户又动手了 = 上一次的文件选择框早就关了（focus 事件不保证能收到，
+  // 关掉浏览器文件框后 iframe 有时不会再拿到 focus），这里兜底复位，
+  // 免得 dialogOpen 卡住，面板永远不自动刷新。
+  STATE.dialogOpen = false;
+}
+// 只认「按下去 / 松手 / 按键 / 滚轮」：光移鼠标不算，不然一边看图一边生成时
+// 鼠标一直在动，面板就永远不刷新，资产图出不来
+["pointerdown", "pointerup", "keydown", "wheel", "dragover"].forEach(t =>
+  document.addEventListener(t, uiTouch, true));
 function dbg(tag, msg) { if (DEBUG) console.log(`[设置保存] ${tag} ${msg}`); }
 
 function toast(msg, bad) {
@@ -802,12 +879,18 @@ async function loadProject(name, silent, post) {
   localStorage.setItem("drama3.project", name);
   localStorage.setItem("drama3.post." + name, STATE.post);
   fillPosts(r.posts, STATE.post);
-  // 正在改提示词时别重绘，否则光标和输入内容会被冲掉
-  if (silent && STATE.editing) { STATE.current = r; return; }
+  // silent 调用（外部 postMessage 通知刷新等）人正在操作时先别抽 DOM：
+  // 数据照换，界面等下一次用户主动刷新
+  if (silent && (STATE.editing || uiBusy())) {
+    STATE.current = r;          // 数据先换上，界面不动（不自动补绘了）
+    markStale(true);            // 亮灯提示：这里有新内容，点刷新
+    return;
+  }
   STATE.current = r;
   fillBlueprints(r.blueprints);
   try { parent.postMessage({ type: "drama3-project", project: name }, "*"); } catch (e) {}
   renderAll();
+  markStale(false);   // 刚读过盘，刷新灯灭
 }
 
 // 顶部「部分」下拉：Post1 / Post2 …（做第几部分就切到哪一份文件，互不覆盖）
@@ -839,12 +922,22 @@ function renderEmpty() {
 function renderAll() {
   const p = STATE.current;
   if (!p) return renderEmpty();
+  // 整片卡片是重建的，滚动位置得自己还回去：不然用户点「刷新」后
+  // 刚滚到的那张人物卡位置一换就点空了（上传声音时代尤其难受）
+  const keepScroll = ["#stage", ".vside-body"]
+    .map(sel => [sel, document.querySelector(sel)])
+    .filter(([, el]) => el)
+    .map(([sel, el]) => [sel, el.scrollTop]);
   $("#pathTip").textContent = p.path;
   $("#pathTip").title = p.path;
   renderSettings(p);
   renderEpisodes(p);
   renderAssets(p);
   renderVideos(p);
+  keepScroll.forEach(([sel, top]) => {
+    const el = document.querySelector(sel);
+    if (el && top) el.scrollTop = top;
+  });
 }
 
 // ---------------------------------------------------------------- 剧本页
@@ -998,6 +1091,32 @@ function renderAssets(p) {
   shown.forEach(a => {
     const d = document.createElement("div");
     d.className = "acard";
+    // 只有人物卡有「固定音色」：提示词下面是这个人物整部剧共用的一条音色，
+    // 存在 board 的 assets[].voicePrompt（txt 里是人物块末尾「固定音色：…」一行）
+    // 下面再加一行「声音」：传一段录音就能试听，技能建视频时把它当参考音频传进 H3
+    const voiceHtml = a.kind === "character" ? `
+      <div class="voicebox">
+        <div class="vlab"><b>固定音色</b><i>整部剧共用 · 写视频提示词时整段照抄</i></div>
+        <textarea class="vtx" spellcheck="false" placeholder="这个人物整部剧固定的音色还没写"></textarea>
+        <div class="pbar vbar"><button class="vmod">修改</button></div>
+        <div class="vaudio">
+          ${a.voiceExists
+            ? `<button class="vplay" title="按选定的起止区间试听">▶</button>
+               <b class="vname" title="${esc(a.voiceFile)}">${esc(a.voiceName)}</b>
+               <button class="vup" title="换一段声音（覆盖同名文件）">换声音</button>
+               <button class="vdel" title="删掉这段音色音频">✕</button>`
+            : `<button class="vup" title="上传这个人物的一段录音（wav / mp3 / m4a…）">上传声音</button>
+               <i class="vhint">传了就用 &lt;Audio N&gt; 参考音色，不再用上面的描述</i>`}
+        </div>
+        ${a.voiceExists ? `
+        <div class="vwave"><canvas></canvas><div class="wload">读取波形…</div></div>
+        <div class="vwbar">
+          <span>起</span><input class="vws" type="number" step="0.05" min="0" placeholder="0">
+          <span>止</span><input class="vwe" type="number" step="0.05" min="0" placeholder="结尾">
+          <button class="vwreset" title="起止恢复成整段（不动音频文件）">整段</button>
+          <i class="vwdur"></i>
+        </div>` : ""}
+      </div>` : "";
     d.innerHTML = `
       <div class="thumb">
         <span class="tag ${esc(a.kind)}">${esc(a.kindLabel)}</span>
@@ -1015,7 +1134,7 @@ function renderAssets(p) {
         <span class="aid">${esc(a.id)}</span>
         ${a.exists ? "" : `<span class="warn">未生成</span>`}</div>
       <textarea class="pt" spellcheck="false" placeholder="这个资产的提示词还没写"></textarea>
-      <div class="pbar"><button class="mod">修改</button></div>`;
+      <div class="pbar"><button class="mod">修改</button></div>${voiceHtml}`;
 
     const pta = d.querySelector(".pt");
     const modBtn = d.querySelector(".mod");
@@ -1036,6 +1155,35 @@ function renderAssets(p) {
       if (ok) toast(`已保存 ${a.name} 的提示词`);
     };
 
+    // 固定音色（只有人物卡有）：跟提示词一样，输入停 0.9 秒自动存，失焦兜底，
+    // 点「修改」立刻写 board.json（assets[].voicePrompt）+ 提示词.txt 的「固定音色：」行
+    const vta = d.querySelector(".vtx");
+    if (vta) {
+      const vBtn = d.querySelector(".vmod");
+      vta.value = a.voice || "";
+      const vSaveFn = bindPrompt(vta, "voice", a.id, a.post, () => {
+        vBtn.classList.remove("dirty");
+        vBtn.textContent = "修改";
+      });
+      vta.addEventListener("input", () => {
+        vBtn.classList.add("dirty");
+        vBtn.textContent = "修改 •";
+      });
+      vBtn.onclick = async () => {
+        vBtn.textContent = "保存中…";
+        const ok = await vSaveFn();
+        vBtn.textContent = ok ? "修改" : "修改 •";
+        if (ok) toast(`已保存 ${a.name} 的固定音色`);
+      };
+      // 声音那一行：上传 / 试听 / 删掉（只有人物卡有）
+      const upBtn = d.querySelector(".vup");
+      if (upBtn) upBtn.onclick = () => pickVoiceFor(a);
+      const playBtn = d.querySelector(".vplay");
+      if (playBtn) playBtn.onclick = () => toggleVoice(a, playBtn);
+      const vDel = d.querySelector(".vdel");
+      if (vDel) vDel.onclick = () => removeVoice(a);
+    }
+
     d.querySelector(".thumb").onclick = () => openLightbox(a);
     d.querySelector(".up").onclick = () => pickImageFor(a);
     d.querySelector(".del").onclick = () => removeAsset(a);
@@ -1043,6 +1191,11 @@ function renderAssets(p) {
     d.querySelector(".open").onclick = () => openLibraryPage(a);
     box.appendChild(d);
     grow(pta);   // 必须挂进 DOM 之后量，没挂上时 scrollHeight 是 0
+    if (vta) grow(vta);
+    // 波形也必须在挂进 DOM 之后挂载：卡片没上屏时 clientWidth 是 0，
+    // 按 0 宽撑出来的 canvas 只会画出左边一小条（看起来是空框）
+    const cvWave = d.querySelector(".vwave canvas");
+    if (cvWave) mountWave(cvWave, a);
   });
 }
 
@@ -1215,6 +1368,504 @@ function openLightbox(a) {
   $("#lbImg").src = a.url + "&t=" + Date.now();
   $("#lb").classList.add("on");
 }
+
+// ---------------------------------------------------------------- 人物音色音频
+// 上传一段人物录音 → output/<剧名>/音频/<人物名>.<ext>，board 里记 assets[].voiceFile。
+// 面板上点 ▶ 就能试听；技能写 H3 提示词时改用 <Audio N>，建视频工作流时把它接成参考音频。
+let voiceTarget = null;
+let voicePlaying = "";
+const voicePlayer = new Audio();          // 解码失败时的兜底（整段播）
+let voiceSrcNode = null;                  // Web Audio 播放节点（按区间裁切）
+let voicePlayInfo = null;                 // {a, ctx, s, e, t0}
+let voiceRaf = null;
+
+// ---- 波形 / 裁剪区间（做法参考太阳「多音频载入」节点：解码取峰值 + 两条竖线） ----
+const VW_PAD = 8;          // 波形左右留白，起止线不会贴边
+const VW_H = 54;           // 波形区高度（跟 CSS 对齐）
+let vwAC = null;           // 全局 AudioContext（懒创建，须在用户手势里 resume）
+const vwBufs = new Map();  // 缓存键 → Promise<AudioBuffer|null>
+const vwMounts = new Map();// 资产 key → { fit, paint }
+
+function ensureVwAC() {
+  if (!vwAC) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    vwAC = new AC();
+  }
+  if (vwAC.state === "suspended") vwAC.resume().catch(() => {});
+  return vwAC;
+}
+
+const voiceKey = a => `${a.voiceFile || a.voiceUrl || ""}|${a.voiceMtime || 0}`;
+
+/** 解码这段音频（带缓存）。失败返回 null，调用方退回整段 <audio>。 */
+function voiceBuffer(a) {
+  if (!a.voiceUrl) return Promise.resolve(null);
+  const key = voiceKey(a);
+  if (vwBufs.has(key)) return vwBufs.get(key);
+  const ctx = ensureVwAC();
+  if (!ctx) return Promise.resolve(null);
+  const p = fetch(a.voiceUrl)
+    .then(r => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`HTTP ${r.status}`))))
+    .then(ab => ctx.decodeAudioData(ab))
+    .catch(() => null);
+  vwBufs.set(key, p);
+  return p;
+}
+
+/** 当前起止秒（整段 = 0 / null），跟后端 _audio_trim 同一套语义 */
+function voiceTrim(a) {
+  const dur = a._dur || 0;
+  let s = Number(a.voiceStart);
+  if (!Number.isFinite(s) || s < 0) s = 0;
+  let e = a.voiceEnd == null || a.voiceEnd === "" ? null : Number(a.voiceEnd);
+  if (e != null && (!Number.isFinite(e) || e <= s)) e = null;
+  if (dur > 0) {
+    s = Math.min(s, dur);
+    if (e != null) e = Math.min(e, dur);
+    if (e != null && e <= s) e = null;
+  }
+  return { s, e };
+}
+
+/** 从 AudioBuffer 提波形峰值，按 outW 列聚合，归一化到 0~1（同太阳 waveformPeaks） */
+function wavePeaks(buf, outW) {
+  const n = Math.max(1, Math.floor(outW));
+  const out = new Float32Array(n);
+  const data = buf.getChannelData(0);
+  const step = data.length / n;
+  for (let i = 0; i < n; i++) {
+    const s0 = Math.floor(i * step);
+    const e0 = Math.min(data.length, Math.floor((i + 1) * step));
+    let peak = 0;
+    for (let j = s0; j < e0; j++) {
+      const v = Math.abs(data[j]);
+      if (v > peak) peak = v;
+    }
+    out[i] = peak;
+  }
+  let max = 0;
+  for (let i = 0; i < n; i++) if (out[i] > max) max = out[i];
+  if (max > 0) for (let i = 0; i < n; i++) out[i] /= max;
+  return out;
+}
+
+/** 按秒裁一段新 buffer（试听就播这一段，跟后端切片用同一对秒值） */
+function cutBuffer(ctx, src, start, end) {
+  const sr = src.sampleRate, total = src.length;
+  let i0 = Math.max(0, Math.min(total - 1, Math.round(start * sr)));
+  let i1 = end == null ? total : Math.round(end * sr);
+  i1 = Math.max(i0 + 1, Math.min(total, i1));
+  const len = i1 - i0;
+  const out = ctx.createBuffer(src.numberOfChannels, len, sr);
+  for (let c = 0; c < src.numberOfChannels; c++) {
+    out.getChannelData(c).set(src.getChannelData(c).subarray(i0, i1));
+  }
+  return out;
+}
+
+function stopVoice() {
+  if (voiceSrcNode) {
+    try { voiceSrcNode.onended = null; voiceSrcNode.stop(); } catch (e) {}
+    voiceSrcNode = null;
+  }
+  try { voicePlayer.pause(); } catch (e) {}
+  if (voiceRaf) { cancelAnimationFrame(voiceRaf); voiceRaf = null; }
+  voicePlayInfo = null;
+  const was = voicePlaying;
+  voicePlaying = "";
+  $$(".vplay").forEach(b => { b.classList.remove("on"); b.textContent = "▶"; });
+  // 停播后把播放头擦掉（重绘成「无播放头」状态）
+  if (was && vwMounts.size) vwMounts.forEach(m => m.paint(null));
+}
+
+voicePlayer.addEventListener("ended", stopVoice);
+voicePlayer.addEventListener("error", () => {
+  if (!voicePlaying) return;
+  stopVoice();
+  toast("这段声音放不出来（文件可能坏了，重新传一个）", true);
+});
+
+function pickVoiceFor(a) {
+  voiceTarget = a;
+  const inp = $("#voiceFile");
+  if (!inp) { toast("上传入口丢了，刷新一下面板再试", true); return; }
+  // 文件框开着期间一律不重绘：选中文件后 onchange 还要用这张卡
+  STATE.dialogOpen = true;
+  try {
+    inp.click();
+  } catch (err) {
+    STATE.dialogOpen = false;
+    toast("浏览器把文件框拦了，再点一次「上传声音」", true);
+    return;
+  }
+  // 用户点了取消不会触发 change：窗口重新获得焦点后 0.8 秒算这一轮结束；
+  // 再加 30 秒硬兜底，任何情况下都不会把面板卡在「正在选文件」状态
+  const done = () => setTimeout(() => {
+    STATE.dialogOpen = false;
+    window.removeEventListener("focus", done);
+  }, 800);
+  window.addEventListener("focus", done);
+  setTimeout(() => { STATE.dialogOpen = false; }, 30000);
+}
+
+/** 存起止区间：写 board（assets[].voiceStart / voiceEnd）+ 重写提示词 txt 那行 */
+async function saveVoiceTrim(a, silent) {
+  const tr = voiceTrim(a);
+  const r = await fetch(`${API}/asset/voice/trim`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: STATE.current?.name || "", id: a.id, post: a.post || STATE.post,
+      start: tr.s, end: tr.e, dur: a._dur || null,
+    }),
+  }).then(x => x.json()).catch(() => null);
+  if (!r?.ok) { toast(r?.error || "起止时间没存上", true); return false; }
+  dbg("音色区间", `${a.name} → ${tr.s.toFixed(2)}-${tr.e == null ? "结尾" : tr.e.toFixed(2)}`);
+  // 不整页重渲染：这张卡正在用，重建会把拖动状态和波形缓冲丢掉
+  if (!silent) {
+    const seg = tr.s <= 0 && tr.e == null ? "整段"
+      : `${tr.s.toFixed(2)}-${tr.e == null ? "结尾" : tr.e.toFixed(2)}s`;
+    toast(`${a.name} 的音色取 ${seg}`);
+  }
+  return true;
+}
+
+/**
+ * 挂上波形：画真实声波 + 两条竖线（绿=起、蓝=止），拖线或改数字都立刻存。
+ * @param {HTMLCanvasElement} cv
+ * @param {object} a 资产（voiceStart / voiceEnd 在这里读写）
+ */
+function mountWave(cv, a) {
+  const wrap = cv.parentElement;
+  const loadEl = wrap.querySelector(".wload");
+  const bar = wrap.parentElement.querySelector(".vwbar");
+  const inS = bar.querySelector(".vws");
+  const inE = bar.querySelector(".vwe");
+  const durEl = bar.querySelector(".vwdur");
+  let drag = null;
+
+  const ctxOf = () => cv.getContext("2d");
+
+  const fit = () => {
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.max(60, wrap.clientWidth || 240);
+    cv.width = Math.round(w * dpr);
+    cv.height = Math.round(VW_H * dpr);
+    cv.style.height = VW_H + "px";
+    const c = ctxOf();
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return c;
+  };
+
+  const peaksOf = () => {
+    if (!a._buf) return null;
+    const cols = Math.max(8, Math.round(cv.clientWidth - VW_PAD * 2));
+    if (!a._peaks || a._peaksCols !== cols) {
+      a._peaks = wavePeaks(a._buf, cols);
+      a._peaksCols = cols;
+    }
+    return a._peaks;
+  };
+
+  const syncInputs = () => {
+    const tr = voiceTrim(a);
+    const dur = a._dur || 0;
+    if (document.activeElement !== inS) inS.value = tr.s > 0 ? tr.s.toFixed(2) : "";
+    if (document.activeElement !== inE) inE.value = tr.e == null ? "" : tr.e.toFixed(2);
+    durEl.textContent = dur > 0
+      ? (tr.s <= 0 && tr.e == null ? `${dur.toFixed(2)}s`
+        : `${((tr.e == null ? dur : tr.e) - tr.s).toFixed(2)}s / ${dur.toFixed(2)}s`)
+      : "";
+    durEl.title = dur > 0 ? `全长 ${dur.toFixed(2)} 秒，当前取 ${tr.s.toFixed(2)}~${(tr.e == null ? dur : tr.e).toFixed(2)} 秒` : "";
+    inS.disabled = inE.disabled = !(dur > 0);
+  };
+
+  const paint = (playSec) => {
+    const c = ctxOf();
+    const w = cv.clientWidth, h = VW_H;
+    if (!w) return;
+    // 波形/起止线用固定语义色，**不跟 --acc**：面板有黄铜皮肤会把 --acc 刷成金色，
+    // 金色波形压在金色选区上分不清；起绿止蓝是这套控件自己的语言。
+    const dark = document.documentElement.getAttribute("data-theme") === "dark";
+    const cWave = dark ? "rgba(155,185,215,0.92)" : "rgba(92,122,152,0.78)";
+    const cStart = dark ? "#3ec97a" : "#16a34a";
+    const cEnd = dark ? "#5b8cff" : "#2f6bd8";
+    const cDim = dark ? "rgba(0,0,0,0.55)" : "rgba(0,0,0,0.40)";
+    const cSel = dark ? "rgba(143,224,143,0.14)" : "rgba(125,200,140,0.16)";
+    const cHead = dark ? "#e8a33c" : "#c2410c";
+
+    c.clearRect(0, 0, w, h);
+    const dur = a._dur || 0;
+    const x0 = VW_PAD, W = Math.max(10, w - VW_PAD * 2);
+    // 上下各留 7px 给三角手柄（不留就被 canvas 裁掉了）
+    const top = 7, wh = h - 14;
+    const mid = top + wh / 2, half = wh / 2 - 1;
+    const tr = voiceTrim(a);
+    const sx = x0 + (dur > 0 ? (tr.s / dur) * W : 0);
+    const ex = x0 + (dur > 0 ? ((tr.e == null ? dur : tr.e) / dur) * W : W);
+
+    // 波形
+    const peaks = peaksOf();
+    if (peaks) {
+      c.strokeStyle = cWave;
+      c.globalAlpha = 0.75;
+      c.lineWidth = 1;
+      c.beginPath();
+      const n = peaks.length;
+      for (let i = 0; i < n; i++) {
+        const px = x0 + (i / Math.max(1, n)) * W;
+        const hh = Math.max(0.5, peaks[i] * half);
+        c.moveTo(px, mid - hh);
+        c.lineTo(px, mid + hh);
+      }
+      c.stroke();
+      c.globalAlpha = 1;
+    }
+
+    if (dur > 0) {
+      // 区间外压暗、区间内提亮
+      c.fillStyle = cDim;
+      c.fillRect(x0, top, Math.max(0, sx - x0), wh);
+      c.fillRect(Math.min(ex, x0 + W), top, Math.max(0, x0 + W - ex), wh);
+      c.fillStyle = cSel;
+      c.fillRect(sx, top, Math.max(0, ex - sx), wh);
+
+      // 起始线（绿，顶部三角朝下）+ 结束线（蓝，底部三角朝上）
+      c.strokeStyle = cStart; c.lineWidth = 2;
+      c.beginPath(); c.moveTo(sx, top); c.lineTo(sx, top + wh); c.stroke();
+      c.fillStyle = cStart;
+      c.beginPath();
+      c.moveTo(sx, top); c.lineTo(sx - 5, Math.max(0, top - 7)); c.lineTo(sx + 5, Math.max(0, top - 7));
+      c.closePath(); c.fill();
+
+      c.strokeStyle = cEnd;
+      c.beginPath(); c.moveTo(ex, top); c.lineTo(ex, top + wh); c.stroke();
+      c.fillStyle = cEnd;
+      c.beginPath();
+      c.moveTo(ex, top + wh);
+      c.lineTo(ex - 5, Math.min(h, top + wh + 7));
+      c.lineTo(ex + 5, Math.min(h, top + wh + 7));
+      c.closePath(); c.fill();
+
+      if (playSec != null && playSec >= 0) {
+        const px = x0 + (Math.min(playSec, dur) / dur) * W;
+        c.fillStyle = cHead;
+        c.fillRect(px - 1, top, 2, wh);
+      }
+    }
+  };
+
+  // 起点线 / 终点的秒数换算（x0 是波形左沿，W 是可用宽度）
+  const xToSec = clientX => {
+    const r = cv.getBoundingClientRect();
+    const W = Math.max(10, r.width - VW_PAD * 2);
+    const ratio = (clientX - r.left - VW_PAD) / W;
+    return Math.max(0, Math.min(1, ratio)) * (a._dur || 0);
+  };
+
+  const apply = (which, sec) => {
+    const dur = a._dur || 0;
+    const tr = voiceTrim(a);
+    if (which === "s") {
+      let s = Math.max(0, Math.min(sec, dur));
+      if (tr.e != null) s = Math.min(s, Math.max(0, tr.e - 0.05));
+      a.voiceStart = Math.round(s * 100) / 100;
+      if (a.voiceStart <= 0) a.voiceStart = 0;
+    } else {
+      const e = Math.max(0, Math.min(sec, dur));
+      // 拖到最右端 = 到结尾（存 null，跟「止」留空一个意思）
+      a.voiceEnd = e >= dur - 0.02 ? null : Math.max(e, tr.s + 0.05);
+      if (a.voiceEnd != null) a.voiceEnd = Math.round(a.voiceEnd * 100) / 100;
+    }
+    paint(null);
+    syncInputs();
+  };
+
+  cv.addEventListener("pointerdown", ev => {
+    if (!(a._dur > 0)) return;
+    const r = cv.getBoundingClientRect();
+    const x = ev.clientX - r.left;
+    const W = Math.max(10, r.width - VW_PAD * 2);
+    const tr = voiceTrim(a);
+    const sx = VW_PAD + (tr.s / a._dur) * W;
+    const ex = VW_PAD + ((tr.e == null ? a._dur : tr.e) / a._dur) * W;
+    const ds = Math.abs(x - sx), de = Math.abs(x - ex);
+    const TOL = 14;   // 细线不好抓，热区放宽到 ±14px
+    if (Math.min(ds, de) > TOL) return;   // 离两条线都远：不抢手势（页面还能滚）
+    drag = ds <= de ? "s" : "e";
+    try { cv.setPointerCapture(ev.pointerId); } catch (e) {}
+    ev.preventDefault();
+    apply(drag, xToSec(ev.clientX));
+  });
+
+  cv.addEventListener("pointermove", ev => {
+    if (!drag) return;
+    ev.preventDefault();
+    apply(drag, xToSec(ev.clientX));
+  });
+
+  const endDrag = () => {
+    if (!drag) return;
+    drag = null;
+    saveVoiceTrim(a, true);
+  };
+  cv.addEventListener("pointerup", endDrag);
+  cv.addEventListener("pointercancel", endDrag);
+  cv.addEventListener("pointerleave", ev => { if (drag && ev.buttons === 0) endDrag(); });
+
+  // 数字框：手输精确秒数（止留空 = 到结尾）
+  const commitInputs = () => {
+    const dur = a._dur || 0;
+    let s = Number(inS.value);
+    if (!Number.isFinite(s) || s < 0) s = 0;
+    s = Math.min(s, dur);
+    let e = inE.value === "" ? null : Number(inE.value);
+    if (e != null && (!Number.isFinite(e) || e <= s)) e = null;
+    if (e != null) e = Math.min(e, dur);
+    a.voiceStart = Math.round(s * 100) / 100;
+    a.voiceEnd = e == null ? null : Math.round(e * 100) / 100;
+    paint(null); syncInputs(); saveVoiceTrim(a, true);
+  };
+  [inS, inE].forEach(el => {
+    el.addEventListener("change", commitInputs);
+    el.addEventListener("keydown", ev => { if (ev.key === "Enter") { el.blur(); commitInputs(); } });
+  });
+  bar.querySelector(".vwreset").onclick = () => {
+    a.voiceStart = 0; a.voiceEnd = null;
+    paint(null); syncInputs();
+    saveVoiceTrim(a, true);
+    toast(`${a.name} 的音色恢复整段`);
+  };
+
+  fit();
+  syncInputs();
+  paint(null);
+  vwMounts.set(a.key || a.id, { fit, paint });
+
+  // 卡片宽度一变就按新宽度重画：面板渲染资产页时容器可能还没显示（clientWidth 是 0），
+  // 等它真上屏、或窗口 resize、或网格列数变了，这里会自动补画一次。
+  // 只认宽度、且要做去重，否则 fit() 自己也会触发回调 → 死循环。
+  if (window.ResizeObserver) {
+    const ro = new ResizeObserver(() => {
+      const w = wrap.clientWidth;
+      if (!w || w === cv.__waveW) return;
+      cv.__waveW = w;
+      fit();
+      paint(null);
+    });
+    ro.observe(wrap);
+  }
+
+  // 解码出真实波形（异步；解不出来就把提示留在画布上）
+  voiceBuffer(a).then(buf => {
+    if (!buf) { if (loadEl) loadEl.textContent = "这个音频解不出波形（仍可试听整段）"; return; }
+    a._buf = buf;
+    a._dur = buf.duration;
+    if (loadEl) loadEl.style.display = "none";
+    fit();      // 解码是异步的，这期间卡片宽度可能变过，按当前宽度重设画布
+    syncInputs();
+    paint(null);
+  });
+}
+
+// 窗口宽高变了卡片宽度跟着变，波形要按新宽度重画（不然被拉伸糊掉）
+// 每张卡自己挂了 ResizeObserver，这里只兜底没 RO 的老浏览器
+let vwResizeTimer = null;
+window.addEventListener("resize", () => {
+  if (window.ResizeObserver) return;
+  clearTimeout(vwResizeTimer);
+  vwResizeTimer = setTimeout(() => {
+    vwMounts.forEach(m => { m.fit(); m.paint(null); });
+  }, 180);
+});
+
+async function toggleVoice(a, btn) {
+  if (!a.voiceUrl) return;
+  if (voicePlaying === a.id) { stopVoice(); return; }
+  stopVoice();
+  const buf = await voiceBuffer(a);
+  // 解不出来（老浏览器 / 文件坏）：退回整段 <audio>，至少还能听
+  if (!buf) {
+    voicePlayer.src = a.voiceUrl + "&t=" + (a.voiceMtime || Date.now());
+    voicePlaying = a.id;
+    btn.classList.add("on");
+    btn.textContent = "❚❚";
+    voicePlayer.play().catch(() => {
+      stopVoice();
+      toast("浏览器没让播放，再点一下试试", true);
+    });
+    return;
+  }
+  const ctx = ensureVwAC();
+  const tr = voiceTrim(a);
+  const playTo = tr.e == null ? buf.duration : tr.e;
+  const src = ctx.createBufferSource();
+  src.buffer = cutBuffer(ctx, buf, tr.s, playTo);
+  src.connect(ctx.destination);
+  voiceSrcNode = src;
+  voicePlaying = a.id;
+  voicePlayInfo = { a, ctx, s: tr.s, e: playTo, t0: ctx.currentTime };
+  btn.classList.add("on");
+  btn.textContent = "❚❚";
+  src.onended = () => { if (voicePlaying === a.id) stopVoice(); };
+  src.start(0);
+
+  const mount = vwMounts.get(a.key || a.id);
+  if (mount) {
+    const tick = () => {
+      if (voicePlaying !== a.id || !voicePlayInfo) return;
+      const cur = voicePlayInfo.s + (ctx.currentTime - voicePlayInfo.t0);
+      mount.paint(Math.min(cur, voicePlayInfo.e));
+      if (cur < voicePlayInfo.e) voiceRaf = requestAnimationFrame(tick);
+      else voiceRaf = null;
+    };
+    voiceRaf = requestAnimationFrame(tick);
+  }
+}
+
+async function removeVoice(a) {
+  const proj = STATE.current?.name || "";
+  const tip = `删掉「${a.name}」的音色音频？\n只删 output/${proj}/音频/${a.voiceName || ""}，`
+    + "资产图、提示词、已经跑出来的视频都不动。";
+  if (!confirm(tip)) return;
+  stopVoice();
+  const r = await fetch(`${API}/asset/voice/delete`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: proj, id: a.id, post: a.post || STATE.post }),
+  }).then(x => x.json()).catch(() => null);
+  if (r?.ok) {
+    STATE.current = r.project;
+    renderAll();
+    toast(`已删掉 ${a.name} 的声音`);
+  } else toast(r?.error || "删除失败", true);
+}
+
+$("#voiceFile").onchange = async e => {
+  const f = e.target.files?.[0];
+  const target = voiceTarget;
+  e.target.value = "";
+  voiceTarget = null;
+  STATE.dialogOpen = false;      // 选完了，可以正常重绘
+  if (!f || !target || !STATE.current) return;
+  if (f.size > 40 * 1024 * 1024) {
+    toast("这段录音太大了（>40MB），剪一段 10~30 秒的干净人声再传", true);
+    return;
+  }
+  const fd = new FormData();
+  fd.append("name", STATE.current.name);
+  fd.append("post", target.post || STATE.post);
+  fd.append("id", target.id);
+  fd.append("file", f);
+  dbg("音色音频", `上传 ${f.name} → ${target.name}`);
+  toast(`正在上传 ${f.name}…`);
+  const r = await fetch(`${API}/asset/voice/upload`, { method: "POST", body: fd })
+    .then(x => x.json()).catch(() => null);
+  if (r?.ok) {
+    STATE.current = r.project;
+    renderAll();
+    toast(`已挂上 ${target.name} 的音色音频`);
+  } else toast(r?.error || "上传失败", true);
+};
 
 // ---------------------------------------------------------------- 视频页
 function cnNum(n) {
@@ -1529,7 +2180,7 @@ $$("#nav .nav-item").forEach(el => {
     $$(".page").forEach(p => p.classList.remove("on"));
     $("#page-" + STATE.page).classList.add("on");
     // 刚显示出来的页，提示词框重新按内容量一次高度
-    setTimeout(() => $$("#page-" + STATE.page + " .pt").forEach(grow), 0);
+    setTimeout(() => $$("#page-" + STATE.page + " .pt, #page-" + STATE.page + " .vtx").forEach(grow), 0);
   };
 });
 
@@ -1562,7 +2213,8 @@ function saveFoldState() {
 
 $("#projSel").onchange = e => { if (e.target.value) { STATE.post = ""; loadProject(e.target.value); } };
 $("#postSel").onchange = e => { if (e.target.value) loadProject(STATE.current?.name, false, e.target.value); };
-$("#refreshBtn").onclick = () => loadProjects(true);
+// 刷新按钮：用户自己点才重新读盘（轮询不再自动重绘了）
+$("#refreshBtn").onclick = async () => { markStale(false); await loadProjects(true); };
 $("#closeBtn").onclick = () => { try { parent.postMessage({ type: "drama3-close" }, "*"); } catch (e) {} };
 
 /* 最大化 / 还原：几何由父页（ComfyUI 里的浮窗）改，这里只发请求、等回执换图标。
@@ -1721,17 +2373,39 @@ async function switchToProject(name) {
 }
 
 // ---------------------------------------------------------------- 轮询
+/* 2026-12-12 用户第二次反馈「生成资产图时点上传音频还是没反应」，并且明确要求：
+ * 页面别总自己重绘，有刷新按钮，用户自己刷。
+ * 所以轮询**只做两件事**：①项目列表多/少了就补下拉选项（不动当前视图）；
+ * ②磁盘有变化就把「刷新」按钮点亮，用户点一下才重绘。视图一律不自动重建。 */
+function markStale(on) {
+  const b = $("#refreshBtn");
+  if (!b) return;
+  if (on) {
+    STATE.stale = true;
+    if (!b.classList.contains("has-new")) b.classList.add("has-new");
+    b.title = "磁盘上有新变化（生成结果已落盘），点一下重新读取";
+  } else {
+    STATE.stale = false;
+    b.classList.remove("has-new");
+    b.title = "重新读取项目";
+  }
+}
+
 async function tick() {
   const r = await fetch(`${API}/projects`).then(r => r.json()).catch(() => null);
   if (!r || !r.ok) return;
   const names = (r.projects || []).map(p => p.name).join("|");
   const oldNames = (STATE.projects || []).map(p => p.name).join("|");
-  if (names !== oldNames) { await loadProjects(true); return; }
-  const cur = (r.projects || []).find(p => p.name === STATE.current?.name);
-  if (cur && cur.mtime > (lastMtime || 0) + 0.5) {
-    await loadProject(STATE.current.name, true, STATE.post);
+  // 项目列表变了：只补下拉，不重载、不重绘当前项目
+  if (names !== oldNames) {
+    await loadProjects(true, true);
+    markStale(true);
+    return;
   }
-  // latent 落盘不改 board 的 mtime，缓存统计靠这里每 2 秒单独跟一次
+  // 当前项目文件在变（生成中资产图/latent 陆续落盘）→ 只亮灯，等用户手动刷新
+  const cur = (r.projects || []).find(p => p.name === STATE.current?.name);
+  if (cur && cur.mtime > (lastMtime || 0) + 0.5) markStale(true);
+  // latent 落盘不改 board 的 mtime，缓存统计靠这里每 2 秒单独跟一次（只改一行文字）
   if (STATE.current && $("#latentStat") && !document.hidden) loadLatentStat();
 }
 

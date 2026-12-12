@@ -7,7 +7,13 @@
 三个页签：
     剧本 —— 本剧设定（风格 / 资产宽高比 / 分辨率 / 视频宽高比 / 分辨率）+ 分集剧本卡片
     资产 —— 人物 / 场景 / 物品筛选 + 资产图网格，**每张图下面就是这个资产的提示词**
-            （直接读 提示词.txt 的「一、资产提示词」小节，改完写回 txt + board.json）
+            （直接读 提示词.txt 的「一、资产提示词」小节，改完写回 txt + board.json）；
+            人物卡在提示词下面还有一条**固定音色**（存 assets[].voicePrompt，
+            txt 里是人物块末尾那行「固定音色：…」，技能写 H3 视频提示词时整段照抄）；
+            固定音色下面还有一行**音色音频**（上传 / 试听，存 assets[].voiceFile + 音频/<人物>.wav，
+            有音频的人物，技能写提示词改用 `<Audio N>`、建视频工作流时接成参考音频）；
+            音频下面是**波形 + 两条竖线**（绿=起 / 蓝=止，可拖可手输秒数），
+            区间存 assets[].voiceStart / voiceEnd，脚本建图时写进音频节点的 start / end
     视频 —— 第一部分 / 第二部分 … 分组，每段视频下面就是这段的提示词
             （读 提示词.txt 的「二、视频提示词」小节，同样可改可存）
 
@@ -541,6 +547,12 @@ def list_posts(pdir: str) -> list:
     return sorted(out)
 
 
+def _board_post(bpath: str) -> str:
+    """board 文件路径 -> 部分名：…/Post2board.json -> Post2（老布局 board.json -> 空）。"""
+    m = _POST_RE.match(os.path.basename(bpath or "").replace("board.json", ""))
+    return post_name(m.group(1)) if m else ""
+
+
 def _load_all_boards(pdir: str) -> list:
     """这部剧所有部分的 board：[(路径, board), …]。资产共用时要一起改。"""
     out = []
@@ -1037,6 +1049,57 @@ def _media_url(project: str, rel: str) -> str:
     return f"/drama3/api/media?project={quote(project)}&path={quote(rel)}"
 
 
+_AUDIO_EXT = (".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".opus")
+
+
+def _voice_audio_file(pdir: str, rel_or_name: str) -> tuple:
+    """人物音色音频 → (相对路径 rel, 绝对路径)。找不到给 ("", "")。
+
+    传进来的可以是 board 里记的相对路径（`音频/李耀.wav`），也可以只是一个名字：
+    名字就按 音频/<名字>.<任意音频后缀> 找 —— 手工把录音丢进 音频/ 也算数。
+    """
+    rel = (rel_or_name or "").strip().replace("\\", "/").lstrip("/")
+    if not rel:
+        return "", ""
+    try:
+        if "/" in rel or os.path.splitext(rel)[1]:
+            p = _safe_child(pdir, rel)
+            if os.path.isfile(p):
+                return rel, p
+    except Exception:  # noqa: BLE001
+        pass
+    adir = os.path.join(pdir, "音频")
+    if not os.path.isdir(adir):
+        return "", ""
+    stem = os.path.splitext(os.path.basename(rel))[0]
+    for ext in _AUDIO_EXT:
+        p = os.path.join(adir, stem + ext)
+        if os.path.isfile(p):
+            return f"音频/{stem}{ext}", p
+    return "", ""
+
+
+def _voice_audio_info(pdir: str, project: str, rel_or_name: str,
+                      start=0.0, end=None) -> dict:
+    """给前端/技能用的音频描述：能不能试听、文件多大、缓存键（mtime）、裁剪区间（秒）。"""
+    rel, path = _voice_audio_file(pdir, rel_or_name)
+    if not path:
+        return {"voiceFile": "", "voiceName": "", "voiceUrl": "", "voiceExists": False,
+                "voiceSize": 0, "voiceMtime": 0, "voiceStart": 0.0, "voiceEnd": None}
+    st = os.stat(path)
+    vs, ve = _audio_trim(start, end)
+    return {
+        "voiceFile": rel,
+        "voiceName": os.path.basename(rel),
+        "voiceUrl": _media_url(project, rel),
+        "voiceExists": True,
+        "voiceSize": st.st_size,
+        "voiceMtime": int(st.st_mtime * 1000),
+        # 面板拖动两条竖线改的就是这两个值；整段 = 0 / null
+        "voiceStart": vs, "voiceEnd": ve,
+    }
+
+
 def _safe_child(project_dir: str, rel: str) -> str:
     rel = (rel or "").replace("\\", "/").lstrip("/")
     target = os.path.realpath(os.path.join(project_dir, rel))
@@ -1062,6 +1125,8 @@ def _safe_child(project_dir: str, rel: str) -> str:
 #
 #     [c1] 李耀（人物）
 #     <正文>
+#     固定音色：<人物整部剧共用的音色描述>      ← 只有人物块才有；缺这行 = 还没写
+#     音色音频：音频/李耀.wav                   ← 上传过声音才有；有这行 = 视频提示词改写 <Audio N>
 #
 #     ============================================================
 #     二、视频提示词（共 15 段，合计 110.0 秒）
@@ -1074,6 +1139,171 @@ def _safe_child(project_dir: str, rel: str) -> str:
 _BAR = "=" * 60
 _SEC_HEAD = re.compile(r"^[一二三四五六七八九十]+、")
 _BLOCK_HEAD = re.compile(r"^\[([A-Za-z0-9_-]+)\]\s*(.*)$")
+# 人物块里的元信息行：固定音色（不进画面提示词，单独存 board 的 assets[].voicePrompt）
+_VOICE_HEAD = re.compile(r"^固定音色\s*[：:]\s*(.*)$")
+# 人物块里的元信息行：音色音频（上传的声音）。有这行 = 视频提示词改写 <Audio N>，不再用固定音色那句
+_AUDIO_HEAD = re.compile(r"^(?:音色音频|参考音频)\s*[：:]\s*(.*)$")
+# 音色音频那行末尾的裁剪区间：「音频/李耀.wav 0.40-2.50」/「… 0.4~2.5」/「… 1.2秒-2.5秒」
+# 只写一个数（`1.2-`）= 从 1.2 秒到结尾；不写 = 整段（跟太阳多音频载入的 trims 语义一致）
+_TRIM_TAIL = re.compile(
+    r"^(.*?)\s+(\d+(?:\.\d+)?)\s*(?:s|秒)?\s*(?:-|~|–|—|到|至)\s*(\d+(?:\.\d+)?)?\s*(?:s|秒)?\s*$")
+
+
+def _parse_audio_value(text: str) -> dict:
+    """把提示词 txt 里的音色音频一行拆成 {"rel": 相对路径, "start": 起秒, "end": 止秒或 None}。
+
+    区间语义与太阳多音频载入节点一致：start<=0 且没有 end = 整段不裁剪；
+    end<=start 视为非法，退回「到结尾」（end=None）。
+    文件名里带空格也能拆：只有**末尾**那组「数字-数字」才算区间。
+    """
+    s = (text or "").strip()
+    m = _TRIM_TAIL.match(s)
+    if m:
+        head = (m.group(1) or "").strip()
+        try:
+            start = float(m.group(2))
+            end = float(m.group(3)) if m.group(3) is not None else None
+        except (TypeError, ValueError):
+            head, start, end = s, 0.0, None
+        if head:
+            start = max(0.0, start)
+            if end is not None and end <= start:
+                end = None
+            return {"rel": head, "start": start, "end": end}
+    return {"rel": s, "start": 0.0, "end": None}
+
+
+def _audio_trim(start, end, dur=None) -> tuple:
+    """归一化裁剪区间 → (start, end)：整段给 (0.0, None)，非法止点退回 None。
+
+    dur 传了就把两端夹进 [0, dur]；止点必须大于起点，否则当「到结尾」。
+    """
+    try:
+        s = float(start or 0.0)
+    except (TypeError, ValueError):
+        s = 0.0
+    s = max(0.0, s)
+    e = None
+    if end is not None and str(end).strip() != "":
+        try:
+            e = float(end)
+        except (TypeError, ValueError):
+            e = None
+    if dur is not None and dur > 0:
+        s = min(s, float(dur))
+        if e is not None:
+            e = min(max(0.0, e), float(dur))
+    if e is not None and e <= s:
+        e = None
+    return s, e
+
+
+# ===== H3 提示词里的人物音色句：跟着「这个人物有没有音色音频」自动切换 =====
+# 有音频 → 这一句（N = 本段 refs 里第几个带音频的人物，1 起）
+_VOICE_REF = "角色音色完全参考<Audio {n}>，保留音色、音量、语速、尾音习惯，不直接复制原录音。"
+_SUBJ_HEAD = re.compile(r"^\s*<Subject\s*(\d+)\s*>\s*[：:]\s*(.*)$")
+# 一个 <Subject N> 条 = 到下一条 <Subject 或空行为止
+_SUBJ_BLOCK = re.compile(
+    r"(?ms)^<Subject\s*(\d+)\s*>\s*[：:].*?(?=\n<Subject\s*\d+\s*>\s*[：:]|\n[ \t]*\n|\Z)")
+# 音色句的两个起点：文字音色（「…只使用一种固定音色：」）/ 音频引用（「角色音色[完全]参考<Audio N>」）
+_VOICE_MARK = re.compile(
+    r"(?:[他她]?在整部剧里只使用一种固定音色\s*[：:]|角色音色(?:完全)?参考\s*<Audio\s*\d+>)")
+# 音色句到「这一轮 / 本轮」为止，后面是本轮情绪，必须原样留着
+_ROUND_MARK = re.compile(r"这一轮|本轮")
+# 蓝图只有 ref_audio_0/1/2 三个参考音频口：第 4 个带音频的人接不进去，
+# 它的提示词要退回固定音色描述（跟技能 comfy_graph._wire_audios 的口径一致）
+AUDIO_SLOTS = 3
+
+
+def _voice_n_of(board: dict, refs) -> dict:
+    """本段每个带音频的人物 → 他的 `<Audio N>` 编号（按 refs 顺序数，1 起）。"""
+    by_id = {a.get("id"): a for a in (board.get("assets") or [])}
+    out, n = {}, 0
+    for rid in refs or []:
+        a = by_id.get(rid) or {}
+        if (a.get("kind") or "") == "character" and (a.get("voiceFile") or "").strip():
+            n += 1
+            out[rid] = n
+    return out
+
+
+def _subject_asset(block: str, k: int, refs, by_name: dict, by_id: dict):
+    """`<Subject k>：名字，…` 这条说的是哪个资产：先按名字认，认不出按 refs 顺序兜底。"""
+    head = block.split("\n", 1)[0]
+    m = _SUBJ_HEAD.match(head)
+    rest = (m.group(2) if m else "").strip()
+    nm = re.split(r"[，,。、；;（(【\s]", rest, 1)[0].strip()
+    hit = by_name.get(nm)
+    if hit is not None:
+        return hit
+    if 1 <= k <= len(refs or []):
+        return by_id.get(refs[k - 1])
+    return None
+
+
+def _patch_voice_block(block: str, n: int, voice_prompt: str) -> str:
+    """把一条人物提示词里的音色句改成 `<Audio n>`（n=0 = 这个人没音频，退回固定音色原文）。
+
+    只动「…只使用一种固定音色：…」/「角色音色…<Audio n>…」到「这一轮」之间那一小段，
+    外貌、<Picture N>、本轮情绪句一个字都不碰；已经是目标写法就原样返回（幂等）。
+    """
+    n = n if 0 < n <= AUDIO_SLOTS else 0   # 第 4 路之后接不进蓝图，退回文字音色
+    m = _VOICE_MARK.search(block)
+    if n:
+        new = _VOICE_REF.format(n=n)
+        if m:
+            tail = _ROUND_MARK.search(block, m.end())
+            end = tail.start() if tail else len(block)
+            if block[m.start():end].strip() == new:
+                return block
+            return block[:m.start()] + new + block[end:]
+        # 还没写过音色句：只有开口的人（「是说话人」）才补，没台词的条不乱加
+        sm = re.search(r"(?<!不)是说话人[，,]\s*", block)
+        if sm:
+            return block[:sm.end()] + new + block[sm.end():]
+        return block
+    # 没音频了：把 <Audio n> 那句退回固定音色描述（没写 voicePrompt 就先留着，等人补）
+    if m and block[m.start():].startswith("角色音色") and (voice_prompt or "").strip():
+        tail = _ROUND_MARK.search(block, m.end())
+        end = tail.start() if tail else len(block)
+        return (block[:m.start()]
+                + f"他在整部剧里只使用一种固定音色：{voice_prompt.strip()}"
+                + block[end:])
+    return block
+
+
+def sync_voice_refs(board: dict) -> int:
+    """把每段 H3 提示词里的人物音色句跟 board 的音色音频对齐，返回改动了几段。
+
+    用户 2026-12-12 要求：人物传了音色音频，提示词里就**不许**再写角色固定音色那段，
+    必须写 `角色音色完全参考<Audio N>，保留音色、音量、语速、尾音习惯，不直接复制原录音。`
+    （N 跟建图时 ref_audio_0/1/2 的接线顺序一致）；音频删了再退回照抄 voicePrompt。
+    """
+    assets = board.get("assets") or []
+    by_id = {a.get("id"): a for a in assets}
+    by_name = {(a.get("name") or "").strip(): a
+               for a in assets if (a.get("name") or "").strip()}
+    changed = 0
+    for seg in board.get("segments") or []:
+        text = seg.get("prompt") or ""
+        if not text.strip():
+            continue
+        refs = seg.get("refs") or []
+        n_of = _voice_n_of(board, refs)
+
+        def _one(m, refs=refs, n_of=n_of):
+            block = m.group(0)
+            asset = _subject_asset(block, int(m.group(1)), refs, by_name, by_id)
+            if asset is None:
+                return block
+            return _patch_voice_block(block, n_of.get(asset.get("id"), 0),
+                                      asset.get("voicePrompt") or "")
+
+        new = _SUBJ_BLOCK.sub(_one, text)
+        if new != text:
+            seg["prompt"] = new
+            changed += 1
+    return changed
 
 
 def _split_sections(text: str) -> list:
@@ -1088,13 +1318,15 @@ def _split_sections(text: str) -> list:
     return out
 
 
-def _split_blocks(body: str) -> dict:
-    """小节正文切成 {id: 提示词正文}。
+def _split_blocks(body: str):
+    """小节正文切成 ({id: 提示词正文}, {id: 固定音色}, {id: 音色音频})。
 
     以 `[c1] 李耀（人物）` / `[P01] 门槛上的点头` 为块头；
-    视频块里那行「时长 5 秒 · 参考图：…」是元信息，不算提示词。
+    视频块里那行「时长 5 秒 · 参考图：…」、人物块里那行「固定音色：…」
+    「音色音频：…」都是元信息，不算提示词。音色音频值形如
+    `音频/李耀.wav 0.40-2.50`（末尾是裁剪区间，可省），统一拆成 dict。
     """
-    blocks, cur = {}, None
+    blocks, voices, audios, cur = {}, {}, {}, None
     for ln in body.splitlines():
         m = _BLOCK_HEAD.match(ln.strip())
         if m:
@@ -1103,24 +1335,37 @@ def _split_blocks(body: str) -> dict:
             continue
         if cur is None:
             continue
-        if ln.strip().startswith("时长 "):
+        s = ln.strip()
+        if s.startswith("时长 "):
+            continue
+        vm = _VOICE_HEAD.match(s)
+        if vm:
+            voices[cur] = vm.group(1).strip()
+            continue
+        am = _AUDIO_HEAD.match(s)
+        if am:
+            audios[cur] = _parse_audio_value(am.group(1))
             continue
         blocks[cur]["lines"].append(ln)
-    return {k: "\n".join(v["lines"]).strip() for k, v in blocks.items()}
+    return ({k: "\n".join(v["lines"]).strip() for k, v in blocks.items()}, voices, audios)
 
 
 def read_prompts(path: str) -> dict:
-    """读某一部分的提示词 txt → {"assets": {id: 正文}, "segments": {id: 正文}}。"""
+    """读某一部分的提示词 txt → {"assets": 正文, "segments": 正文, "voices": 音色,
+    "voiceAudio": {id: {"rel", "start", "end"}}}。"""
     text = _read_text(path)
     if not text.strip() and os.path.basename(path) == PROMPT_TXT:
         text = _read_text(os.path.join(os.path.dirname(path), "资产提示词.md"))
-    assets, segments = {}, {}
+    assets, segments, voices, audios = {}, {}, {}, {}
     for title, body in _split_sections(text):
         if "资产" in title:
-            assets.update(_split_blocks(body))
+            got, vs, aus = _split_blocks(body)
+            assets.update(got)
+            voices.update(vs)
+            audios.update(aus)
         elif "视频" in title:
-            segments.update(_split_blocks(body))
-    return {"assets": assets, "segments": segments}
+            segments.update(_split_blocks(body)[0])
+    return {"assets": assets, "segments": segments, "voices": voices, "voiceAudio": audios}
 
 
 def render_prompt_txt(board: dict) -> str:
@@ -1162,7 +1407,21 @@ def render_prompt_txt(board: dict) -> str:
     if assets:
         for a in assets:
             lines += [f"[{a.get('id')}] {a.get('name')}（{kind_cn.get(a.get('kind'), a.get('kind'))}）",
-                      (a.get("prompt") or "").strip() or "（待写）", ""]
+                      (a.get("prompt") or "").strip() or "（待写）"]
+            # 人物才有一行固定音色；没有就整行不写（不会留个空的「固定音色：」）
+            if a.get("kind") == "character":
+                voice = (a.get("voicePrompt") or "").strip()
+                if voice:
+                    lines += [f"固定音色：{voice}"]
+                # 上传过声音就多一行，写明文件在哪：有这行 = 视频提示词写 <Audio N>
+                # 末尾带裁剪区间（面板上拖的两条竖线），技能建图时按这段切片
+                va = (a.get("voiceFile") or "").strip().replace("\\", "/")
+                if va:
+                    vs, ve = _audio_trim(a.get("voiceStart"), a.get("voiceEnd"))
+                    trim = "" if (vs <= 0 and ve is None) else (
+                        f" {vs:.2f}-" if ve is None else f" {vs:.2f}-{ve:.2f}")
+                    lines += [f"音色音频：{va}{trim}"]
+            lines += [""]
     else:
         lines += ["（还没有资产）", ""]
 
@@ -1203,13 +1462,17 @@ def _write_text(path: str, text: str) -> bool:
 def save_prompt(paths: "PostPaths", kind: str, item_id: str, text: str) -> dict:
     """把某一条提示词写进这一部分的 board，并把它的提示词 txt 整份重写。
 
+    kind：asset = 资产画面提示词 → assets[].prompt
+          voice = 人物固定音色   → assets[].voicePrompt（跟画面提示词分开存）
+          segment = 视频段提示词 → segments[].prompt
+
     两边都写的原因：技能建图读的是 board，人看的是提示词 txt；
     只写一边就会出现「面板改了、重跑还是旧词」或者「面板看不到刚改的」。
     只碰当前部分（Post2 改词绝不动 Post1）。
     """
     bpath = paths.board
     board = _read_json(bpath)
-    field = "assets" if kind == "asset" else "segments"
+    field = "segments" if kind == "segment" else "assets"
     hit = None
     for it in (board.get(field) or []):
         if str(it.get("id")) == str(item_id):
@@ -1217,7 +1480,40 @@ def save_prompt(paths: "PostPaths", kind: str, item_id: str, text: str) -> dict:
             break
     if hit is None:
         raise KeyError(f"没有 {kind} {item_id}")
-    hit["prompt"] = text.strip()
+    key = "voicePrompt" if kind == "voice" else "prompt"
+    hit[key] = text.strip()
+    # 有音色音频的人物：提示词里那句音色不许留成角色固定音色（用户 2026-12-12 要求），
+    # 手改 / 粘贴旧文本都按 <Audio N> 对齐后再落盘（已经是这个写法就原样不动）
+    sync_voice_refs(board)
+    # txt 里手写的「固定音色：」行也算数：顺手补进 board，
+    # 免得重写 txt 时把用户在文本里改过的音色抹掉（当前正在改这张卡就跳过，尊重清空）
+    try:
+        prior = read_prompts(paths.prompt)
+    except Exception:  # noqa: BLE001
+        prior = {}
+    prior_voices = prior.get("voices") or {}
+    prior_audio = prior.get("voiceAudio") or {}
+    for it in (board.get("assets") or []):
+        if it.get("kind") != "character" or str(it.get("id")) == str(item_id):
+            continue
+        if (it.get("voicePrompt") or "").strip():
+            continue
+        v = (prior_voices.get(str(it.get("id"))) or "").strip()
+        if v:
+            it["voicePrompt"] = v
+    # 音色音频同理：只在 txt 里写过的，别被这次重渲染改成没有（区间也一起接过来）
+    for it in (board.get("assets") or []):
+        if it.get("kind") != "character" or (it.get("voiceFile") or "").strip():
+            continue
+        got = prior_audio.get(str(it.get("id"))) or {}
+        v = (got.get("rel") or "").strip()
+        if v:
+            it["voiceFile"] = v
+            vs, ve = _audio_trim(got.get("start"), got.get("end"))
+            if vs > 0:
+                it["voiceStart"] = vs
+            if ve is not None:
+                it["voiceEnd"] = ve
     with open(bpath, "w", encoding="utf-8") as fh:
         json.dump(board, fh, ensure_ascii=False, indent=1)
     paths.ensure_dirs()
@@ -1269,10 +1565,23 @@ def build_project(name: str, post: str = "") -> dict:
             exists = os.path.isfile(apath)
             if exists:
                 stats[akind] = stats.get(akind, 0) + 1
+            # 音色音频：路径优先认 txt 里那行（技能/手改都写它），
+            # 起止区间反过来**以 board 为准** —— 面板与技能都写 board，
+            # 只让 txt 说了算的话，技能重渲染 txt 时会跟 board 互相盖来盖去。
+            va = prompts["voiceAudio"].get(aid) or {}
+            vrel = (va.get("rel") or "").strip() or (a.get("voiceFile") or "").strip()
+            if "voiceStart" in a or "voiceEnd" in a:
+                vstart, vend = _audio_trim(a.get("voiceStart"), a.get("voiceEnd"))
+            else:
+                vstart, vend = _audio_trim(va.get("start"), va.get("end"))
             assets.append({
                 "id": aid, "kind": akind, "kindLabel": KIND_LABEL.get(akind, akind),
                 "name": aname,
                 "prompt": prompts["assets"].get(aid) or a.get("prompt") or "",
+                # 人物固定音色（整部剧共用）：txt 里的「固定音色：」行优先，其次 board 字段
+                "voice": prompts["voices"].get(aid) or a.get("voicePrompt") or "",
+                # 人物音色音频（上传的声音）：有就能试听、技能建视频时当参考音频传给 H3
+                **_voice_audio_info(pdir, name, vrel, vstart, vend),
                 "rel": rel.replace("\\", "/"), "exists": exists,
                 "url": _media_url(name, rel.replace("\\", "/")) if exists else "",
                 "size": os.path.getsize(apath) if exists else 0,
@@ -1541,6 +1850,19 @@ def _patch_board(paths, board: dict, body: dict) -> list:
         for a in (merged.get("assets") or []):
             if isinstance(a, dict) and not (a.get("prompt") or "").strip():
                 a["prompt"] = old["assets"].get(a.get("id") or "") or ""
+            # 固定音色同理：只存在 txt 里的别被这次重渲染冲掉
+            if isinstance(a, dict) and a.get("kind") == "character" \
+                    and not (a.get("voicePrompt") or "").strip():
+                a["voicePrompt"] = old["voices"].get(a.get("id") or "") or ""
+            # 音色音频也同理（路径 + 裁剪区间一起接过来）
+            if isinstance(a, dict) and a.get("kind") == "character" \
+                    and not (a.get("voiceFile") or "").strip():
+                got = (old.get("voiceAudio") or {}).get(a.get("id") or "") or {}
+                a["voiceFile"] = (got.get("rel") or "").strip() if isinstance(got, dict) else ""
+                vs, ve = _audio_trim(got.get("start") if isinstance(got, dict) else 0,
+                                     got.get("end") if isinstance(got, dict) else None)
+                if a["voiceFile"]:
+                    a["voiceStart"], a["voiceEnd"] = vs, ve
         for sg in (merged.get("segments") or []):
             if isinstance(sg, dict) and not (sg.get("prompt") or "").strip():
                 sg["prompt"] = old["segments"].get(sg.get("id") or "") or ""
@@ -1598,14 +1920,16 @@ async def _api_update(request):
 
 @routes.post("/drama3/api/prompt/save")
 async def _api_prompt_save(request):
-    """改某一条提示词（资产 / 视频段），写回 board.json + 提示词.txt。"""
+    """改某一条提示词（资产画面 / 人物固定音色 / 视频段），写回 board.json + 提示词.txt。"""
     try:
         body = await request.json()
     except Exception:  # noqa: BLE001
         return web.json_response({"ok": False, "error": "body 不是 JSON"}, status=400)
     name = body.get("name") or ""
     post = body.get("post") or ""
-    kind = "asset" if (body.get("kind") or "asset") == "asset" else "segment"
+    kind = str(body.get("kind") or "asset")
+    if kind not in ("asset", "segment", "voice"):
+        kind = "asset"
     item_id = str(body.get("id") or "")
     text = body.get("text")
     if not isinstance(text, str):
@@ -1718,6 +2042,235 @@ async def _api_asset_replace(request):
             with open(bpath, "w", encoding="utf-8") as fh:
                 json.dump(board, fh, ensure_ascii=False, indent=1)
     return web.json_response({"ok": True, "project": build_project(name, fields.get("post") or "")})
+
+
+@routes.post("/drama3/api/asset/voice/upload")
+async def _api_asset_voice_upload(request):
+    """给某个**人物**资产传一段音色音频（试听 + 技能建视频时当参考音频用）。
+
+    落盘到 `output/<剧名>/音频/<人物名>.<ext>`（项目里固定那几个子目录之一，不散落），
+    并把相对路径写进所有部分 board 的 `assets[].voiceFile`（人物是全剧共用的）。
+    """
+    reader = await request.multipart()
+    fields, blob, filename = {}, None, ""
+    async for part in reader:
+        if part.name == "file":
+            filename = part.filename or "voice.wav"
+            blob = await part.read()
+        else:
+            fields[part.name] = await part.text()
+    if blob is None:
+        return web.json_response({"ok": False, "error": "没收到音频文件"}, status=400)
+
+    aid = (fields.get("id") or "").strip()
+    name = fields.get("name") or ""
+    try:
+        pdir = find_project(name)
+    except Exception as err:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": str(err)}, status=404)
+
+    boards = _load_all_boards(pdir)
+    target, aname = None, ""
+    for _bpath, board in boards:
+        for a in (board.get("assets") or []):
+            if (aid and a.get("id") == aid) or (not aid and (a.get("name") or "") == fields.get("asset")):
+                target = a
+                break
+        if target is not None:
+            break
+    if target is None:
+        return web.json_response({"ok": False, "error": "没这个资产（是不是刚重载过，刷新一下）"}, status=404)
+    if (target.get("kind") or "character") != "character":
+        return web.json_response({"ok": False, "error": "只有人物资产能挂音色音频"}, status=400)
+
+    aname = target.get("name") or target.get("id") or aid
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in _AUDIO_EXT:
+        ext = ".wav"
+    adir = os.path.join(pdir, "音频")
+    os.makedirs(adir, exist_ok=True)
+    dest = _safe_child(pdir, f"音频/{aname}{ext}")
+    # 换格式（.mp3 → .wav）时老文件要删掉，不然 _voice_audio_file 可能先命中老后缀
+    removed = []
+    for old in _AUDIO_EXT:
+        p = os.path.join(adir, aname + old)
+        if os.path.isfile(p) and os.path.realpath(p) != os.path.realpath(dest):
+            try:
+                os.remove(p)
+                removed.append(os.path.basename(p))
+            except OSError:
+                pass
+    tmp = dest + ".uploading"
+    with open(tmp, "wb") as fh:
+        fh.write(blob)
+    os.replace(tmp, dest)
+
+    rel = f"音频/{aname}{ext}"
+    for bpath, board in boards:
+        touched = False
+        for a in (board.get("assets") or []):
+            if (a.get("id") == target.get("id")) or (a.get("name") or "") == aname:
+                if a.get("kind") == "character" and a.get("voiceFile") != rel:
+                    a["voiceFile"] = rel
+                    # 换了一段新录音：旧的起止秒数对新文件没意义，清回整段
+                    a.pop("voiceStart", None)
+                    a.pop("voiceEnd", None)
+                    touched = True
+        # 挂上音频 = 视频提示词里他的音色句必须改成 <Audio N>（用户 2026-12-12 要求：
+        # 传了声音就不许再写角色固定音色那段），所以 board 的每段提示词跟着重写
+        if sync_voice_refs(board):
+            touched = True
+        if touched:
+            with open(bpath, "w", encoding="utf-8") as fh:
+                json.dump(board, fh, ensure_ascii=False, indent=1)
+            # txt 里那行「音色音频：」跟着重写，人看文件也知道挂上了
+            try:
+                _write_text(PostPaths(pdir, _board_post(bpath)).prompt, render_prompt_txt(board))
+            except Exception:  # noqa: BLE001
+                pass
+
+    st = os.stat(dest)
+    return web.json_response({
+        "ok": True, "rel": rel, "removed": removed,
+        "mtime": int(st.st_mtime * 1000), "size": st.st_size,
+        "project": build_project(name, fields.get("post") or ""),
+    })
+
+
+@routes.post("/drama3/api/asset/voice/trim")
+async def _api_asset_voice_trim(request):
+    """存人物音色音频的裁剪区间（面板上那两条竖线）。
+
+    body: {name, id, post, start: 起秒, end: 止秒 或 null（到结尾）, dur: 音频总时长（可选，用于夹范围）}
+    写进这部剧每一部分 board 的同名人物（声音是全剧共用的），并重写各自的提示词 txt。
+    起 0 + 止 null = 整段，直接把两个字段删掉，board 不留冗余。
+    """
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": "body 不是 JSON"}, status=400)
+    name = body.get("name") or ""
+    aid = (body.get("id") or "").strip()
+    try:
+        pdir = find_project(name)
+    except Exception as err:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": str(err)}, status=404)
+
+    dur = body.get("dur")
+    try:
+        dur = float(dur) if dur not in (None, "") else None
+    except (TypeError, ValueError):
+        dur = None
+    start, end = _audio_trim(body.get("start"), body.get("end"), dur)
+
+    boards = _load_all_boards(pdir)
+    target, aname = None, ""
+    for _bpath, board in boards:
+        for a in (board.get("assets") or []):
+            if aid and a.get("id") == aid:
+                target = a
+                break
+        if target is not None:
+            break
+    if target is None:
+        return web.json_response({"ok": False, "error": "没这个资产（刷新一下再试）"}, status=404)
+    if (target.get("kind") or "character") != "character":
+        return web.json_response({"ok": False, "error": "只有人物资产有音色音频"}, status=400)
+    aname = target.get("name") or aid
+
+    for bpath, board in boards:
+        touched = False
+        for a in (board.get("assets") or []):
+            if a.get("kind") != "character":
+                continue
+            if (a.get("id") != target.get("id")) and (a.get("name") or "") != aname:
+                continue
+            if start <= 0 and end is None:
+                if "voiceStart" in a or "voiceEnd" in a:
+                    a.pop("voiceStart", None)
+                    a.pop("voiceEnd", None)
+                    touched = True
+            elif a.get("voiceStart") != start or a.get("voiceEnd") != end:
+                a["voiceStart"] = start
+                a["voiceEnd"] = end
+                touched = True
+        if touched:
+            with open(bpath, "w", encoding="utf-8") as fh:
+                json.dump(board, fh, ensure_ascii=False, indent=1)
+            try:
+                _write_text(PostPaths(pdir, _board_post(bpath)).prompt, render_prompt_txt(board))
+            except Exception:  # noqa: BLE001
+                pass
+
+    return web.json_response({
+        "ok": True, "start": start, "end": end, "name": aname,
+        "project": build_project(name, body.get("post") or ""),
+    })
+
+
+@routes.post("/drama3/api/asset/voice/delete")
+async def _api_asset_voice_delete(request):
+    """删掉人物上传的音色音频（只删 音频/ 下这个文件，并清空 board 里的 voiceFile）。"""
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": "body 不是 JSON"}, status=400)
+    name = body.get("name") or ""
+    aid = (body.get("id") or "").strip()
+    try:
+        pdir = find_project(name)
+    except Exception as err:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": str(err)}, status=404)
+
+    boards = _load_all_boards(pdir)
+    target = None
+    for _bpath, board in boards:
+        for a in (board.get("assets") or []):
+            if aid and a.get("id") == aid:
+                target = a
+                break
+        if target is not None:
+            break
+    if target is None:
+        return web.json_response({"ok": False, "error": "没这个资产"}, status=404)
+
+    aname = target.get("name") or aid
+    gone = []
+    rel = (target.get("voiceFile") or "").strip().replace("\\", "/")
+    cands = [rel] if rel else []
+    cands += [f"音频/{aname}{ext}" for ext in _AUDIO_EXT]
+    for c in cands:
+        try:
+            p = _safe_child(pdir, c)
+        except Exception:  # noqa: BLE001
+            continue
+        if os.path.isfile(p):
+            try:
+                os.remove(p)
+                gone.append(os.path.basename(p))
+            except OSError:
+                pass
+    for bpath, board in boards:
+        touched = False
+        for a in (board.get("assets") or []):
+            if (a.get("id") == aid) or (a.get("name") or "") == aname:
+                if a.get("voiceFile"):
+                    a["voiceFile"] = ""
+                    a.pop("voiceStart", None)
+                    a.pop("voiceEnd", None)
+                    touched = True
+        # 音频没了 → 提示词里那句 <Audio N> 退回照抄固定音色描述
+        if sync_voice_refs(board):
+            touched = True
+        if touched:
+            with open(bpath, "w", encoding="utf-8") as fh:
+                json.dump(board, fh, ensure_ascii=False, indent=1)
+            try:
+                _write_text(PostPaths(pdir, _board_post(bpath)).prompt, render_prompt_txt(board))
+            except Exception:  # noqa: BLE001
+                pass
+    return web.json_response({"ok": True, "removed": gone,
+                             "project": build_project(name, body.get("post") or "")})
 
 
 @routes.post("/drama3/api/asset/upload")
@@ -2881,6 +3434,69 @@ class DramaSaveVideo:
 # --------------------------------------------------------------------------- #
 # 节点注册
 # --------------------------------------------------------------------------- #
+class DramaLoadAudio:
+    """读一个音频文件当 AUDIO 输出（参考音频 / 音色音频）。
+
+    路径写法跟「多图载入」一致：**相对 output 根**，技能建图时写
+    `<剧名>/音频/<人物>.wav`；也接受 input / 素材库里已有的音频。
+    同名文件被替换后 `IS_CHANGED` 跟着 mtime 变，画布上重跑就会读新文件。
+
+    `start` / `end` 是裁剪区间（秒），语义跟太阳「多音频载入」的 trims 一致：
+    整段 = 0 / 0；end<=start 或 <=0 = 到结尾。面板人物卡上那两条竖线拖出来的
+    就是这两个值，技能建图时直接写进节点。
+    """
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "audio": ("STRING", {"default": "", "multiline": False,
+                                     "tooltip": "音频相对路径，如 剧名/音频/李耀.wav（相对 output）"}),
+                # 裁剪区间：0 / 0 = 整段不裁；end 填 0 或小于 start = 到结尾
+                "start": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 3600.0, "step": 0.05,
+                                    "tooltip": "从第几秒开始（0 = 从头）"}),
+                "end": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 3600.0, "step": 0.05,
+                                  "tooltip": "到第几秒结束（0 = 到结尾）"}),
+            }
+        }
+
+    RETURN_TYPES = ("AUDIO",)
+    RETURN_NAMES = ("audio",)
+    FUNCTION = "run"
+    CATEGORY = "🎬 短剧"
+    DESCRIPTION = "按相对路径读一段音频（项目 音频/ 里的人物音色），可裁起止秒数，给 H3 当参考音频"
+
+    @classmethod
+    def IS_CHANGED(cls, audio="", start=0.0, end=0.0, **kwargs):
+        try:
+            st = os.stat(_drmi_file(audio))
+            return f"{audio}|{start}|{end}|{st.st_mtime_ns}|{st.st_size}"
+        except Exception as err:  # noqa: BLE001
+            return f"missing|{err}"
+
+    def run(self, audio="", start=0.0, end=0.0):
+        path = _drmi_file(audio)
+        # 解码直接借 ComfyUI 自带那份（av 解容器 + f32_pcm），省得自己维护一套
+        from comfy_extras.nodes_audio import load as _load_audio_pcm
+        waveform, sample_rate = _load_audio_pcm(path)
+        total = waveform.shape[-1]
+        full_sec = total / max(1, sample_rate)
+        s, e = _audio_trim(start, end, full_sec)
+        if not (s <= 0 and e is None):
+            i0 = max(0, min(max(0, total - 1), int(round(s * sample_rate))))
+            i1 = total if e is None else max(i0 + 1, min(total, int(round(e * sample_rate))))
+            waveform = waveform[..., i0:i1]
+        size = os.path.getsize(path)
+        keep = waveform.shape[-1] / max(1, sample_rate)
+        print(f"[短剧] 音频 {audio} -> 取 {keep:.2f}s / 全长 {full_sec:.2f}s "
+              f"（起 {s:.2f}s 止 {'结尾' if e is None else f'{e:.2f}s'}）"
+              f"@{sample_rate}Hz（{round(size / 1024, 1)} KB）")
+        return ({"waveform": waveform.unsqueeze(0), "sample_rate": sample_rate},)
+
+
+# --------------------------------------------------------------------------- #
+# 节点注册
+# --------------------------------------------------------------------------- #
 from . import av_latent_io as _av_io  # noqa: E402 —— 音视频 latent 存 / 取
 
 NODE_CLASS_MAPPINGS = {
@@ -2888,6 +3504,7 @@ NODE_CLASS_MAPPINGS = {
     "DramaLoadAssetImage": DramaLoadAssetImage,
     "DramaSaveVideo": DramaSaveVideo,
     "DramaMultiImageLoader": DramaMultiImageLoader,
+    "DramaLoadAudio": DramaLoadAudio,
     **_av_io.NODE_CLASS_MAPPINGS,
 }
 
@@ -2896,6 +3513,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "DramaLoadAssetImage": "🎬 资产图加载",
     "DramaSaveVideo": "🎬 视频保存",
     "DramaMultiImageLoader": "🎬 多图载入",
+    "DramaLoadAudio": "🎬 音频载入",
     **_av_io.NODE_DISPLAY_NAME_MAPPINGS,
 }
 
